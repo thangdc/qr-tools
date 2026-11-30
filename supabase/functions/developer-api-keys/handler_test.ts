@@ -199,3 +199,61 @@ Deno.test('missing or invalid bearer token is rejected before database access', 
   if (response.status !== 401) throw new Error('Missing bearer token should be rejected.');
   if (db.tables.api_keys.length !== 0) throw new Error('Unauthorized request must not access key rows.');
 });
+
+Deno.test('create rejects non-HTTPS customer origins without inserting a key', async () => {
+  const { db, handler } = fixture();
+  const response = await handler(request('POST', '', {
+    action: 'create', name: 'Insecure origin',
+    allowedOrigins: ['http://shop.example'],
+  }));
+  const payload = await response.json();
+  if (response.status !== 400 || payload.error !== 'invalid_origin') {
+    throw new Error('Non-local HTTP origins must be rejected.');
+  }
+  if (db.tables.api_keys.length !== 0) throw new Error('Invalid origin must not create a key.');
+});
+
+Deno.test('create rejects invalid daily and monthly limits without inserting a key', async () => {
+  const cases = [
+    { dailyRequestLimit: 0, expected: 'invalid_daily_limit' },
+    { dailyRequestLimit: 10000001, expected: 'invalid_daily_limit' },
+    { monthlyRequestLimit: 0, expected: 'invalid_monthly_limit' },
+    { monthlyRequestLimit: 100000001, expected: 'invalid_monthly_limit' },
+  ];
+
+  for (const testCase of cases) {
+    const { db, handler } = fixture();
+    const response = await handler(request('POST', '', {
+      action: 'create', name: 'Invalid quota', ...testCase,
+    }));
+    const payload = await response.json();
+    if (response.status !== 400 || payload.error !== testCase.expected) {
+      throw new Error(`Expected ${testCase.expected}, got ${response.status}:${payload.error}`);
+    }
+    if (db.tables.api_keys.length !== 0) {
+      throw new Error(`Invalid ${testCase.expected} must not create a key.`);
+    }
+  }
+});
+
+Deno.test('OPTIONS preflight returns the configured client origin and required headers', async () => {
+  const { handler } = fixture();
+  const response = await handler(new Request(
+    'https://project.supabase.co/functions/v1/developer-api-keys',
+    {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://client.thangdc.com' },
+    },
+  ));
+
+  if (response.status !== 204) throw new Error(`Expected 204, got ${response.status}.`);
+  if (response.headers.get('Access-Control-Allow-Origin') !== 'https://client.thangdc.com') {
+    throw new Error('Preflight must allow the configured client origin.');
+  }
+  if (!response.headers.get('Access-Control-Allow-Headers')?.includes('authorization')) {
+    throw new Error('Preflight must allow Authorization.');
+  }
+  if (!response.headers.get('Access-Control-Allow-Methods')?.includes('POST')) {
+    throw new Error('Preflight must allow POST.');
+  }
+});
