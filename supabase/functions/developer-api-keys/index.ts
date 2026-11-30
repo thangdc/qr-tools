@@ -1,4 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
+import { revokePreviousKey } from './rotation.ts';
 
 const allowedOrigins = new Set(['https://client.thangdc.com','http://localhost:3000','http://localhost:5173']);
 
@@ -162,11 +163,9 @@ Deno.serve(async (req) => {
     const {data:newKey,error:createError}=await adminClient.from('api_keys').insert({user_id:userId,name:body.name?.trim()||oldKey.name,key_prefix:'qr_live_',key_hash:keyHash,status:'active',rate_limit_per_minute:oldKey.rate_limit_per_minute,allowed_origins:oldKey.allowed_origins,daily_request_limit:oldKey.daily_request_limit,monthly_request_limit:oldKey.monthly_request_limit,expires_at:oldKey.expires_at}).select('id,name,key_prefix,status,rate_limit_per_minute,allowed_origins,daily_request_limit,monthly_request_limit,expires_at,created_at,last_used_at').single();
     if(createError) return response({error:'rotate_failed'},500,origin);
 
-    const {error:revokeError}=await adminClient.from('api_keys').update({status:'revoked'}).eq('id',oldKey.id).eq('user_id',userId).eq('status','active');
-    if(revokeError){
-      await adminClient.from('api_keys').update({status:'revoked'}).eq('id',newKey.id).eq('user_id',userId);
-      return response({error:'rotate_failed'},500,origin);
-    }
+    const rotationResult=await revokePreviousKey(adminClient,userId,oldKey.id,newKey.id);
+    if(rotationResult==='conflict') return response({error:'rotation_conflict',message:'This API key was rotated by another request. Refresh the key list and try again.'},409,origin);
+    if(rotationResult==='error') return response({error:'rotate_failed'},500,origin);
     return response({key:{...newKey,key_masked:maskKey(newKey.key_prefix),secret:key},warning:'Store this API key now. It will not be shown again. The previous key has been revoked.'},201,origin);
   }
 
