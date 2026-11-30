@@ -1,13 +1,12 @@
+type ApiKeysQueryBuilder = {
+  eq: (column: string, value: unknown) => ApiKeysQueryBuilder;
+  select: (columns: string) => ApiKeysQueryBuilder;
+  maybeSingle: () => Promise<{ data: { id: string } | null; error: unknown | null }>;
+};
+
 type ApiKeysQueryClient = {
   from: (table: string) => {
-    update: (values: Record<string, unknown>) => {
-      eq: (column: string, value: unknown) => ApiKeysQueryClient;
-      select: (columns: string) => ApiKeysQueryClient;
-      maybeSingle: () => Promise<{ data: { id: string } | null; error: unknown | null }>;
-    };
-    eq: (column: string, value: unknown) => ApiKeysQueryClient;
-    select: (columns: string) => ApiKeysQueryClient;
-    maybeSingle: () => Promise<{ data: { id: string } | null; error: unknown | null }>;
+    update: (values: Record<string, unknown>) => ApiKeysQueryBuilder;
   };
 };
 
