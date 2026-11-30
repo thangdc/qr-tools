@@ -47,7 +47,7 @@ jobs:
         run: python -m unittest discover -s tests -v
 
   deno-rotation-tests:
-    name: Deno API key rotation tests
+    name: Deno API key handler and rotation tests
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -59,4 +59,4 @@ jobs:
           deno-version: v2.x
 
       - name: Run rotation tests
-        run: deno test supabase/functions/developer-api-keys/rotation_test.ts
+        run: deno test supabase/functions/developer-api-keys/rotation_test.ts supabase/functions/developer-api-keys/handler_test.ts
