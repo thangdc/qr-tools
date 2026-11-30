@@ -63,8 +63,11 @@ class FakeQuery {
     const result = await this.run();
     return { data: Array.isArray(result.data) ? result.data[0] ?? null : result.data, error: null };
   }
-  then(resolve: (value: any) => unknown, reject?: (reason: unknown) => unknown) {
-    return this.run().then(resolve, reject);
+  then<TResult1 = { data: Row[] | Row; error: null }, TResult2 = never>(
+    onfulfilled?: ((value: { data: Row[] | Row; error: null }) => TResult1 | PromiseLike<TResult1>) | null,
+    onrejected?: ((reason: any) => TResult2 | PromiseLike<TResult2>) | null,
+  ): Promise<TResult1 | TResult2> {
+    return this.run().then(onfulfilled ?? undefined, onrejected ?? undefined);
   }
 }
 
