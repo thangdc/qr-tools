@@ -18,19 +18,14 @@ from pydantic import BaseModel, Field
 
 API_VERSION = "v1"
 DEFAULT_RATE_LIMIT = 60
-REQUIRED_CORS_ORIGINS = {
-    "https://qr.thangdc.com",
-    "https://client.thangdc.com",
-    "https://thangdc.com",
-    "https://www.thangdc.com",
-}
 
-
-def _cors_origins() -> list[str]:
-    configured = os.getenv("CORS_ORIGINS", "")
-    origins = {item.strip() for item in configured.split(",") if item.strip()}
-    origins.update(REQUIRED_CORS_ORIGINS)
-    return sorted(origins)
+# CORS is only a browser transport policy, not API authorization. Customer
+# domains are authorized separately by require_api_key() against the API
+# key's allowed_origins. Reflecting syntactically valid HTTP(S) origins here
+# allows browser preflights without requiring a Render redeploy for each
+# customer's domain. Credentials remain disabled; API-key authorization and
+# per-key origin checks still run on the actual request.
+CORS_ORIGIN_REGEX = r"^https?://[^/]+$"
 
 
 app = FastAPI(
@@ -41,7 +36,8 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=_cors_origins(),
+    allow_origins=[],
+    allow_origin_regex=CORS_ORIGIN_REGEX,
     allow_credentials=False,
     allow_methods=["POST", "GET", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
