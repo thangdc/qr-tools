@@ -1,3 +1,5 @@
+import { revokePreviousKey } from './rotation.ts';
+
 type HandlerDependencies = {
   createClient: (url: string, key: string, options?: unknown) => any;
   getEnv: (name: string) => string | undefined;
