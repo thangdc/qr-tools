@@ -25,7 +25,7 @@ The implementation is split into:
 - Both workflow definitions have `owner_user_id`; all four API keys have non-null `user_id`.
 - `qr_items`, `workflow_records`, `api_request_logs`, `api_credit_wallets`, and `api_credit_purchases` were empty.
 - 3 historical `vietsoft-qr` orders, 1 payment transaction, and 1 invoice exist. The orders do not have a verified Auth-user relationship; they are excluded from automatic workspace mapping.
-- The migration repository currently contains 17 SQL migrations, ending with `20261010180000_add_workflow_tenant_ownership.sql`.
+- The read-only production inventory reported 17 applied application migrations. The `main` branch's visible `supabase/migrations` directory contains 15 SQL files, ending with `20261010180000_add_workflow_tenant_ownership.sql`. Reconcile this discrepancy (including migration history/table conventions) before implementation.
 - The existing API-key/workflow ownership behavior from PR #210 must be preserved and reused, not reimplemented.
 - A read-only catalog query on 2026-11-30 found no user-defined trigger attached to `auth.users` (query result: zero rows). This does **not** establish that application signup code or Auth hooks do not perform provisioning elsewhere.
 
