@@ -169,6 +169,7 @@ Deno.test('rotate preserves origin and all quota settings while revoking previou
   if (response.status !== 201) throw new Error(JSON.stringify(payload));
   const oldKey = db.tables.api_keys.find((key) => key.id === 'old-key');
   const replacement = db.tables.api_keys.find((key) => key.id !== 'old-key');
+  if (!oldKey || !replacement) throw new Error('Expected previous and replacement key rows.');
   if (oldKey.status !== 'revoked') throw new Error('Previous key should be revoked.');
   if (replacement.user_id !== 'user-a' || replacement.allowed_origins[0] !== 'https://app.example') throw new Error('Rotation lost ownership/origin settings.');
   if (replacement.rate_limit_per_minute !== 90 || replacement.daily_request_limit !== 8000 || replacement.monthly_request_limit !== 90000) {
