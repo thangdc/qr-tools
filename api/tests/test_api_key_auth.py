@@ -6,7 +6,6 @@ they do not validate the deployed PostgreSQL quota RPC or production schema.
 
 import hashlib
 import unittest
-from types import SimpleNamespace
 
 from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
@@ -218,7 +217,6 @@ class ApiKeyAuthenticationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.access_mode, "customer")
         self.assertEqual(len(pool.execute_calls), 1)
         self.assertEqual(pool.execute_calls[0][1], ("key-123",))
-        self.assertEqual(make_request().state.__class__.__name__, "State")
 
     async def test_missing_database_pool_returns_503(self):
         if hasattr(app.state, "pool"):
