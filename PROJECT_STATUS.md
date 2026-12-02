@@ -57,3 +57,22 @@ No blocker has been newly confirmed by this documentation PR. Historical widget 
 ## Update log
 
 - 2026-10-11: Initial status checkpoint drafted from the available project context. Production state and old issues intentionally marked for verification.
+
+
+## 2026-12-02 — Verified multi-user readiness audit
+
+See [Multi-user workflow and billing readiness audit](docs/architecture/multi-user-workflow-readiness-audit.md).
+
+Verified from read-only Production catalog/code inspection:
+- 2 workflow definitions have owners from 2 distinct users; 0 workflow records.
+- 4 API keys (2 active, 2 revoked), all customer mode and owned by one user; 0 system-mode keys.
+- 0 API request logs, 0 credit wallets, and 0 API credit purchases.
+- No workspace, workspace-membership, or immutable credit-ledger tables/columns exist.
+- Existing API authorization is per-user (PR #210), not Organization-member authorization.
+- Orders, payment transactions, and invoices have no typed user/workspace ownership columns; do not backfill by email alone.
+- Payment idempotency constraints and row-locking completion/quota RPCs exist, but live duplicate-delivery/concurrency integration tests remain unverified.
+- Production `developer-api-keys` Edge Function is Active v3 and still has the settings drift tracked by Issue #233.
+
+**Phase 0 status:** API key source/authorization and database invariants have been audited, but public API health, live scan/action execution, independent-origin widget behavior, and full customer billing flow remain `NEEDS_VERIFICATION`. Do not claim Phase 0 complete yet.
+
+**Next:** finish PRs #241/#242, complete the remaining safe production smoke tests, then prepare WS-01 as a dry-run design/backfill plan. No Production migration or deployment is authorized by this status update.
