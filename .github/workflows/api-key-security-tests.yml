@@ -6,6 +6,7 @@ on:
       - "api/**"
       - "supabase/functions/developer-api-keys/**"
       - ".github/workflows/api-key-security-tests.yml"
+      - ".github/workflows/production-smoke.yml"
   push:
     branches:
       - main
@@ -45,6 +46,10 @@ jobs:
         env:
           PYTHONPATH: .
         run: python -m unittest discover -s tests -v
+
+  production-smoke:
+    name: Public production smoke checks
+    uses: ./.github/workflows/production-smoke.yml
 
   deno-rotation-tests:
     name: Deno API key handler and rotation tests
