@@ -49,7 +49,7 @@ The script performs catalog reads only. It contains no DDL, DML, grants, policy 
 
 ## Validation boundary
 
-The assertion script was executed successfully against the current Production database on 2026-12-02 using a read-only DO block; it completed without raising an assertion. The individual privilege and policy catalog queries were also inspected separately. It has not been run in a disposable Supabase environment or wired to a CI database service. No paid Supabase branch was created. The SQL file is a manual release-check script and is not run automatically against Production by CI.
+The assertion script was executed successfully against the current Production database on 2026-12-02 using a read-only DO block; it completed without raising an assertion. The individual privilege and policy catalog queries were also inspected separately. A GitHub Actions job now runs the same assertion against a disposable PostgreSQL 17 service fixture on pull requests and pushes to main when the relevant paths change. That CI fixture validates the assertion script and expected contract; it does not connect to or prove the live Production schema. The SQL file remains a manual release-check script for a real Supabase target. No paid Supabase branch was created.
 
 This is an executable database-level drift check, not proof that a future deployment or out-of-band change cannot occur. Run it during release review and after any API-key privilege/policy migration.
 
