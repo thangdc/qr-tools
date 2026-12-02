@@ -70,7 +70,7 @@ Verified from read-only Production catalog/code inspection:
 - No workspace, workspace-membership, or immutable credit-ledger tables/columns exist.
 - Existing API authorization is per-user (PR #210), not Organization-member authorization.
 - Orders, payment transactions, and invoices have no typed user/workspace ownership columns; do not backfill by email alone.
-- Payment idempotency constraints and row-locking completion/quota RPCs exist, but live duplicate-delivery/concurrency integration tests remain unverified.
+- Payment idempotency constraints and row-locking completion/quota RPCs exist, but live duplicate-delivery/concurrency integration tests remain unverified. The active `sepay-webhook` and `sepay-ipn` callback paths record transaction rows differently; callback configuration and API-credit transaction logging remain `NEEDS_VERIFICATION`.
 - Production `developer-api-keys` Edge Function is Active v3 and still has the settings drift tracked by Issue #233.
 
 **Phase 0 status:** API key source/authorization and database invariants have been audited, but public API health, live scan/action execution, independent-origin widget behavior, and full customer billing flow remain `NEEDS_VERIFICATION`. Do not claim Phase 0 complete yet.
