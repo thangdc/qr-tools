@@ -5,6 +5,7 @@ on:
     paths:
       - "api/**"
       - "supabase/functions/developer-api-keys/**"
+      - "supabase/tests/**"
       - ".github/workflows/api-key-security-tests.yml"
   push:
     branches:
@@ -45,6 +46,39 @@ jobs:
         env:
           PYTHONPATH: .
         run: python -m unittest discover -s tests -v
+
+  api-key-db-security-contract:
+    name: API key database privilege contract
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install PostgreSQL client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+
+      - name: Create disposable API-key security fixture
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/fixtures/api_keys_security_fixture.sql
+
+      - name: Assert API-key grants and RLS contract
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/api_keys_security.sql
 
   deno-rotation-tests:
     name: Deno API key handler and rotation tests
