@@ -231,5 +231,86 @@ class ApiKeyAuthenticationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(raised.exception.status_code, 503)
 
 
+    async def test_monthly_quota_denial_returns_retry_and_purchase_headers(self):
+        from datetime import datetime, timedelta, timezone
+
+        reset_at = datetime.now(timezone.utc) + timedelta(seconds=90)
+        pool = FakePool(
+            key_row=active_key_row(),
+            quota_row={
+                "allowed": False,
+                "reason": "monthly",
+                "reset_at": reset_at,
+                "remaining": 0,
+                "rate_limit": 45,
+            },
+        )
+        app.state.pool = pool
+        credentials = HTTPAuthorizationCredentials(
+            scheme="Bearer", credentials=RAW_KEY
+        )
+
+        with self.assertRaises(HTTPException) as raised:
+            await require_api_key(make_request(), credentials=credentials)
+
+        error = raised.exception
+        self.assertEqual(error.status_code, 429)
+        self.assertEqual(error.detail["limit_type"], "monthly")
+        self.assertEqual(error.detail["purchase_url"], "https://client.thangdc.com")
+        self.assertEqual(error.headers["X-RateLimit-Remaining"], "0")
+        self.assertEqual(error.headers["X-RateLimit-Limit"], "45")
+        retry_after = int(error.headers["Retry-After"])
+        self.assertGreaterEqual(retry_after, 1)
+        self.assertLessEqual(retry_after, 90)
+        self.assertEqual(pool.execute_calls, [])
+
+    async def test_minute_quota_denial_does_not_offer_purchase_url(self):
+        from datetime import datetime, timedelta, timezone
+
+        reset_at = datetime.now(timezone.utc) + timedelta(seconds=60)
+        pool = FakePool(
+            key_row=active_key_row(),
+            quota_row={
+                "allowed": False,
+                "reason": "minute",
+                "reset_at": reset_at,
+                "remaining": 0,
+                "rate_limit": 30,
+            },
+        )
+        app.state.pool = pool
+        credentials = HTTPAuthorizationCredentials(
+            scheme="Bearer", credentials=RAW_KEY
+        )
+
+        with self.assertRaises(HTTPException) as raised:
+            await require_api_key(make_request(), credentials=credentials)
+
+        error = raised.exception
+        self.assertEqual(error.status_code, 429)
+        self.assertEqual(error.detail["limit_type"], "minute")
+        self.assertNotIn("purchase_url", error.detail)
+        self.assertEqual(error.headers["X-RateLimit-Limit"], "30")
+        self.assertGreaterEqual(int(error.headers["Retry-After"]), 1)
+        self.assertEqual(pool.execute_calls, [])
+
+    async def test_missing_quota_rpc_row_returns_safe_429_without_purchase_url(self):
+        pool = FakePool(key_row=active_key_row(), quota_row=None)
+        app.state.pool = pool
+        credentials = HTTPAuthorizationCredentials(
+            scheme="Bearer", credentials=RAW_KEY
+        )
+
+        with self.assertRaises(HTTPException) as raised:
+            await require_api_key(make_request(), credentials=credentials)
+
+        error = raised.exception
+        self.assertEqual(error.status_code, 429)
+        self.assertEqual(error.detail["limit_type"], "quota_unavailable")
+        self.assertNotIn("purchase_url", error.detail)
+        self.assertNotIn("Retry-After", error.headers)
+        self.assertEqual(pool.execute_calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()
