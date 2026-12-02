@@ -109,6 +109,15 @@ All three current orders are for `vietsoft-qr`: one paid and two pending. There 
 - `complete_qr_tools_order` is restricted to trusted service execution.
 - Production Edge Functions are Active: `sepay-webhook` v12, `sepay-ipn` v14, and `api-credit-orders` v3. The credit-order function verifies the authenticated user before reading or creating that user's purchase.
 
+### Callback-path consistency gap
+
+The two active SePay callback paths do not have identical transaction-recording behavior:
+
+- `sepay-webhook` inserts a `payment_transactions` row with provider `sepay` before calling the completion RPC. For a standard QR order, `complete_qr_tools_order` also inserts a row with provider `sepay_gateway`. If this path is the configured callback, the same provider transaction ID can therefore be recorded under two provider labels; the unique constraint is scoped to the provider + transaction ID pair, so it does not prevent that cross-label duplicate.
+- `sepay-ipn` calls the completion RPC directly. `complete_qr_tools_order` records a standard QR transaction as `sepay_gateway`, but `complete_api_credit_order` does not insert a `payment_transactions` row. An API-credit purchase completed only through this IPN path would therefore not have the same transaction audit row.
+
+The currently inspected single payment row is labelled `sepay_gateway`. The actual SePay callback URL/configuration and whether both endpoints can receive the same event were not verified. Treat callback selection, duplicate delivery, and API-credit transaction recording as **NEEDS_VERIFICATION**; do not change SePay settings without approval.
+
 ### Accounting gap
 
 There is no immutable API-credit ledger table in the inspected schema. The wallet stores only the current balance; quota consumption decrements it directly. API request logs can provide request telemetry but are not a credit accounting ledger.
