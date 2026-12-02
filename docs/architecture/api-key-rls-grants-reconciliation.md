@@ -49,7 +49,7 @@ The script performs catalog reads only. It contains no DDL, DML, grants, policy 
 
 ## Validation boundary
 
-The assertion script was reviewed against the current catalog query results on 2026-12-02. It has not been run in a disposable Supabase environment or wired to a CI database service. No paid Supabase branch was created. The live Production inspection was read-only; the SQL script itself is not run automatically against Production by CI.
+The assertion script was executed successfully against the current Production database on 2026-12-02 using a read-only DO block; it completed without raising an assertion. The individual privilege and policy catalog queries were also inspected separately. It has not been run in a disposable Supabase environment or wired to a CI database service. No paid Supabase branch was created. The SQL file is a manual release-check script and is not run automatically against Production by CI.
 
 This is an executable database-level drift check, not proof that a future deployment or out-of-band change cannot occur. Run it during release review and after any API-key privilege/policy migration.
 
