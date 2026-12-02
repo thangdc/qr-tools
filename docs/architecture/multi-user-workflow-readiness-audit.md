@@ -132,7 +132,28 @@ Before WS-03, define a ledger for top-ups, consumption, refunds, and adjustments
 
 ## 5. Production deployment and end-to-end verification
 
-The following could not be proven from the available read-only evidence:
+### Render service verification (2026-12-02, read-only)
+
+Render access is now connected. The single available workspace was confirmed before inspecting services.
+
+| Service | Type | Current live deploy | Result |
+| --- | --- | --- | --- |
+| `qr-tools-api` | Web Service, health path `/health` | Commit `44c8a4000998121d3cef371bcd926d7816fa2370` (PR #239) | Deploy/build succeeded; no error-level logs returned for the last 7 days |
+| `qr-tools` | Static Site, publish path `apps/client/dist` | Same commit `44c8a4000998121d3cef371bcd926d7816fa2370` (PR #239) | Deploy/build succeeded |
+
+Additional observations:
+
+- The API's application logs show repeated internal `GET /health` responses with HTTP 200 on 2026-12-02.
+- Render's API request-log query returned no request records, and HTTP request-count/latency metrics were empty. This does not prove there was no traffic; it means Render did not return evidence of customer API calls in the inspected window.
+- The API instance had recent CPU/memory samples; the latest memory sample was approximately 63 MiB. No capacity conclusion is drawn from the short sample.
+- The API process emitted a normal shutdown sequence after health checks. No corresponding service-failure event appeared in the inspected recent event history.
+- The static site had no metrics in the queried window, which is expected for this type of resource.
+- No Render Postgres instances were found; the application database is the separately managed Supabase project.
+- Both services have auto-deploy enabled from `main`. The latest live commit remains PR #239. PRs #240–#244 are not reflected in the current Render live deploy.
+
+This verifies Render's recorded deploy state and internal API health checks only. It does **not** verify the public custom domain `api.thangdc.com`, independent-origin CORS/preflight, authenticated `/v1/scan`, `/v1/actions/execute`, or widget behavior. The public service URLs could not be fetched through the available web reader in this run, and no test API key was used.
+
+### Remaining end-to-end gaps
 
 - Public API health and live `/v1/scan` / `/v1/actions/execute` behavior from an independent customer origin.
 - A real two-member shared-workflow test (there is no Organization membership model).
