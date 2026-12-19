@@ -13,12 +13,34 @@ See [DYNAMIC_CLIENT_WORKFLOW_WIDGET.md](./DYNAMIC_CLIENT_WORKFLOW_WIDGET.md) for
 
 <script
   src="https://client.thangdc.com/widget/v1/qr-tools-widget.js"
+  data-mode="authenticated"
   data-api-key="CLIENT_KEY"
   data-workflow="equipment-maintenance"
   data-container="#qr-workflow"
   defer
 ></script>
 ```
+
+### Local versus authenticated mode
+
+- `data-mode="local"` retains the existing local workflow: import, print, scan,
+  save maintenance and export in browser session storage. It does not call the API.
+- `data-mode="authenticated"` requires a scoped, origin-restricted API key and
+  uses the SDK for server-side lookup. Without an explicit mode, a supplied key
+  selects authenticated mode; no key selects local mode.
+- `data-base-url` overrides the API origin (default `https://api.thangdc.com`).
+  HTTPS is required except for local HTTP loopback fixtures. Configure it only
+  to a trusted QR Tools API that you control; the key is sent to that origin.
+- In authenticated mode, camera/image decoding only fills the QR payload.
+  Press **Tra cứu** to send one scan request. The response displays the server
+  record in memory; no local fallback, no automatic retry or purchase.
+  HTTP 429 blocks further requests for that mounted instance.
+- The current public API only exposes the read-only `view` action. Server-side
+  maintenance writes, import, print and export are not offered in authenticated
+  mode until API contracts exist; do not mistake local records for server data.
+- Do not use a real key for Blogger fixture checks. Every valid authenticated
+  request may consume quota and write usage metadata, including read-only lookups.
+  Test with a mocked API or an explicitly approved isolated key.
 
 ### One widget = one workflow
 
@@ -74,6 +96,8 @@ Supported configuration is intentionally small:
 
 - `workflow`
 - `apiKey`
+- `mode`
+- `baseUrl`
 - `container`
 - `theme`
 - `locale`
@@ -94,8 +118,9 @@ This prevents customer integrations from becoming uncontrolled custom workflow i
 ## JavaScript API
 
 ```js
-QrToolsWidget.mount("#qr-workflow", {
-  workflow: "equipment-maintenance",
+QrToolsWidget.mount(document.getElementById("qr-workflow"), {
+  workflowId: "equipment-maintenance",
+  mode: "authenticated",
   apiKey: "CLIENT_KEY"
 });
 ```
@@ -163,3 +188,4 @@ Workflow-specific runtime endpoints should be added only when a selected workflo
 ## Core rule
 
 > **The client chooses which workflow to use. QR Tools controls how that workflow works. The API controls what the client is allowed to do.**
+

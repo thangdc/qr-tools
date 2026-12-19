@@ -54,16 +54,23 @@ export interface ApiErrorResponse {
 export class QrToolsApiError extends Error {
   readonly status: number;
   readonly code: string;
+  readonly limitType?: string;
+  readonly resetAt?: string;
+  readonly retryAfter?: string;
 
   constructor(
     status: number,
     code: string,
     message: string,
+    metadata?: { limitType?: string; resetAt?: string; retryAfter?: string },
   ) {
     super(message);
     this.name = "QrToolsApiError";
     this.status = status;
     this.code = code;
+    this.limitType = metadata?.limitType;
+    this.resetAt = metadata?.resetAt;
+    this.retryAfter = metadata?.retryAfter;
   }
 }
 
@@ -84,17 +91,43 @@ function normalizeBaseUrl(baseUrl: string): string {
   return normalized;
 }
 
-async function parseResponse<T>(
-  response: Response,
-): Promise<T> {
-  const body = await response.json() as T | ApiErrorResponse;
+function asObject(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown> : {};
+}
+
+function asString(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+async function parseResponse<T>(response: Response): Promise<T> {
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    if (response.ok) {
+      throw new QrToolsApiError(response.status, "INVALID_RESPONSE", "The API returned invalid JSON.");
+    }
+  }
 
   if (!response.ok) {
-    const error = body as ApiErrorResponse;
+    const payload = asObject(body);
+    const legacy = asObject(payload.error);
+    const detail = asObject(payload.detail);
+    const codes: Record<number, string> = {
+      400: "BAD_REQUEST", 401: "UNAUTHORIZED", 403: "FORBIDDEN",
+      404: "NOT_FOUND", 409: "CONFLICT", 422: "VALIDATION_ERROR",
+      429: "RATE_LIMITED",
+    };
     throw new QrToolsApiError(
       response.status,
-      error.error?.code ?? "API_REQUEST_FAILED",
-      error.error?.message ?? "The API request failed.",
+      asString(legacy.code) ?? asString(detail.code) ?? codes[response.status] ?? "API_REQUEST_FAILED",
+      asString(legacy.message) ?? asString(detail.message) ?? asString(payload.detail) ?? "The API request failed.",
+      {
+        limitType: asString(detail.limit_type),
+        resetAt: asString(detail.reset_at),
+        retryAfter: response.headers.get("Retry-After") ?? undefined,
+      },
     );
   }
 
@@ -125,6 +158,8 @@ export function createQrToolsClient(
 
     const response = await fetchImpl(`${baseUrl}${path}`, {
       method: "POST",
+      redirect: "error",
+      credentials: "omit",
       headers,
       body: JSON.stringify(request),
     });
@@ -148,3 +183,4 @@ export function createQrToolsClient(
     },
   };
 }
+
