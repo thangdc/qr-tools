@@ -1,14 +1,15 @@
 # Multi-user workflow and billing readiness audit
 
-**Date:** 2026-12-02  
+**Original audit date:** 2026-12-02  
+**Repository and Render follow-up:** 2026-12-19 (see section 5; no new Production database inspection)  
 **Environment:** QR Tools Supabase Production, GitHub `main`, deployed Edge Functions  
 **Mode:** Read-only audit; no schema, data, secrets, function, or deployment changes
 
 ## Executive conclusion
 
-The current platform has **per-user workflow ownership**, but it does not yet support multiple members sharing one Organization workspace. The existing tenant authorization from PR #210 is a useful foundation, not an Organization tenancy implementation.
+At the 2026-12-02 audit, the platform had **per-user workflow ownership**, but it does not yet support multiple members sharing one Organization workspace. The existing tenant authorization from PR #210 is a useful foundation, not an Organization tenancy implementation. All database counts, grants, function versions and billing observations in sections 1–4 are historical as of 2026-12-02 and were not independently re-queried on 2026-12-19.
 
-The current Production data also does not demonstrate real API usage or credit billing activity: there are no workflow records, API request logs, credit wallets, or credit purchases. Production contains two workflow definitions owned by two distinct users; all four API keys belong to one of those owners. The other workflow owner has no API keys.
+The 2026-12-02 Production snapshot also does not demonstrate real API usage or credit billing activity: there are no workflow records, API request logs, credit wallets, or credit purchases. Production contains two workflow definitions owned by two distinct users; all four API keys belong to one of those owners. The other workflow owner has no API keys.
 
 Do not start WS-01 backfill or assign billing records to workspaces until ownership mapping and the migration plan are reviewed. No customer or payment record should be assigned based only on email.
 
@@ -136,7 +137,7 @@ Before WS-03, define a ledger for top-ups, consumption, refunds, and adjustments
 
 Render access is now connected. The single available workspace was confirmed before inspecting services.
 
-| Service | Type | Current live deploy | Result |
+| Service | Type | Live deploy at the 2026-12-02 audit | Result |
 | --- | --- | --- | --- |
 | `qr-tools-api` | Web Service, health path `/health` | Commit `44c8a4000998121d3cef371bcd926d7816fa2370` (PR #239) | Deploy/build succeeded; no error-level logs returned for the last 7 days |
 | `qr-tools` | Static Site, publish path `apps/client/dist` | Same commit `44c8a4000998121d3cef371bcd926d7816fa2370` (PR #239) | Deploy/build succeeded |
@@ -149,9 +150,23 @@ Additional observations:
 - The API process emitted a normal shutdown sequence after health checks. No corresponding service-failure event appeared in the inspected recent event history.
 - The static site had no metrics in the queried window, which is expected for this type of resource.
 - No Render Postgres instances were found; the application database is the separately managed Supabase project.
-- Both services have auto-deploy enabled from `main`. The latest live commit remains PR #239. PRs #240–#244 are not reflected in the current Render live deploy.
+- Both services had auto-deploy enabled from `main`; PR #239 was the live revision on 2026-12-02. See the follow-up below for the newer verified deploy.
 
 This verifies Render's recorded deploy state and internal API health checks only. It does **not** verify the public custom domain `api.thangdc.com`, independent-origin CORS/preflight, authenticated `/v1/scan`, `/v1/actions/execute`, or widget behavior. The public service URLs could not be fetched through the available web reader in this run, and no test API key was used.
+
+### Repository and Render follow-up (2026-12-19, read-only)
+
+- PR #241 merged at `dc2455d19a676c2070e4f83daec447a603b7dceb`; PR #242 merged at `e61e38f4431472d158ebf2cf0bc008a1ff75bcf6`.
+- The #242 regression suite passed 18/18 cases on disposable PostgreSQL 17. The [post-merge security CI](https://github.com/thangdc/qr-tools/actions/runs/50452560696) passed Python, Deno, and database contract checks including the new regression step. The [post-merge build and Pages deployment](https://github.com/thangdc/qr-tools/actions/runs/50452560705) succeeded. CI does not prove the live Supabase schema.
+
+| Render service | Live commit | Deploy ID | Finished (UTC) |
+| --- | --- | --- | --- |
+| `qr-tools` | `e61e38f` | `dep-dcj1ud7lk1mc73b2goeg` | 2026-12-19 06:08:14 |
+| `qr-tools-api` | `e61e38f` | `dep-dcj1ud7lk1mc73b2gobg` | 2026-12-19 06:08:27 |
+
+Both Render deployments were recorded as `live` with trigger `new_commit`. In a read-only query, 15 returned internal API health log entries between 06:12:52 and 06:13:52 UTC all reported HTTP 200. The error-level log query since 06:08:27 UTC returned no entries. This is a sampled internal health check, not a guarantee of uptime, public-domain availability, or customer API traffic.
+
+Issue #233 remains open; Production Edge Function settings, database grants/counts, and SePay behavior were not re-queried during this follow-up. No deployment was triggered, and no Render or Supabase settings were changed during the follow-up.
 
 ### Remaining end-to-end gaps
 
@@ -165,7 +180,7 @@ No staging database is available. A paid Supabase Development Branch was previou
 
 ## 6. Recommended sequence
 
-1. Finish the repo-only API-key test and RLS/grants reconciliation PRs (#241 and #242); keep the Production Edge Function deployment in #233 blocked pending explicit approval.
+1. DONE (2026-12-19): repo-only API-key test and RLS/grants reconciliation PRs #241/#242 merged, with post-merge CI passing. Keep the Production Edge Function deployment in #233 blocked pending explicit approval. Review #243, WS-01 inventory #244 and read-only public smoke CI #245 separately.
 2. Complete the remaining Phase 0 API/widget production verification when a safe test key and target are available.
 3. WS-01: inventory every resource and owner, design additive workspace tables/nullable ownership columns, produce a dry-run backfill and reconciliation report, and define rollback. Do not apply it to Production yet.
 4. WS-02: define membership/invitation/RBAC and cross-workspace authorization; reuse PR #210 only where the user-owner check remains appropriate.
