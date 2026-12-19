@@ -1,5 +1,5 @@
 import { injectWidgetStyles } from "./widget/WidgetShell";
-import { resolveConfig, type QrToolsWidgetConfig } from "./widget/WidgetConfig";
+import { resolveConfig, type QrToolsWidgetConfig, type WidgetMode } from "./widget/WidgetConfig";
 import { getClientWorkflow } from "./widget/WorkflowRegistry";
 
 export type { QrToolsWidgetConfig };
@@ -9,7 +9,7 @@ export function mount(element: HTMLElement, config?: QrToolsWidgetConfig): void 
   const resolved = resolveConfig(element, config);
   const workflow = getClientWorkflow(resolved.workflowId || "");
   if (!workflow) {
-    element.innerHTML = `<div class="qrw" data-theme="${resolved.theme || "auto"}"><div class="qrw__error">Workflow '${resolved.workflowId}' chưa được hỗ trợ bởi widget này.</div></div>`;
+    element.textContent = "Workflow chưa được hỗ trợ bởi widget này.";
     return;
   }
   workflow.mount(element, resolved);
@@ -26,7 +26,8 @@ function boot(): void {
     const selector = script.dataset.selector || script.dataset.container || "[data-qr-tools]";
     const elements = document.querySelectorAll<HTMLElement>(selector);
     elements.forEach((element) => mount(element, {
-      apiKey: script.dataset.apiKey || "",
+      apiKey: script.dataset.apiKey,
+      mode: script.dataset.mode as WidgetMode | undefined,
       baseUrl: script.dataset.baseUrl,
       workflowId: script.dataset.workflow || "equipment-maintenance",
       theme: script.dataset.theme as QrToolsWidgetConfig["theme"],
@@ -39,3 +40,4 @@ function boot(): void {
 const api = { init, mount };
 (globalThis as typeof globalThis & { QrToolsWidget?: typeof api }).QrToolsWidget = api;
 boot();
+
