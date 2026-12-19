@@ -1,0 +1,53 @@
+name: Production smoke checks
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/production-smoke.yml"
+      - "scripts/production_smoke.py"
+      - "scripts/test_production_smoke.py"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/production-smoke.yml"
+      - "scripts/production_smoke.py"
+      - "scripts/test_production_smoke.py"
+  schedule:
+    - cron: "15 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline-contract-tests:
+    name: Offline smoke validator tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m unittest discover -s scripts -p test_production_smoke.py -v
+
+  public-readonly-smoke:
+    name: Public API and frontend read-only smoke
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    needs: offline-contract-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: qr-tools-public-production-smoke
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python scripts/production_smoke.py --live
