@@ -81,6 +81,12 @@ jobs:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
         run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/api_keys_security.sql
 
+      - name: Reject API-key security contract regressions
+        shell: bash
+        run: |
+          set -o pipefail
+          bash supabase/tests/api_keys_security_regression.sh --disposable-fixture | psql -X "postgresql://postgres:postgres@localhost:5432/postgres" -v ON_ERROR_STOP=1
+
   deno-rotation-tests:
     name: Deno API key handler and rotation tests
     runs-on: ubuntu-latest

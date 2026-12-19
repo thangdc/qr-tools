@@ -7,7 +7,6 @@ DECLARE
   v_rls_enabled boolean;
   v_policy_count integer;
   v_expected_policy_count integer;
-  v_expected_policy record;
 BEGIN
   IF to_regclass('public.api_keys') IS NULL THEN
     RAISE EXCEPTION 'api_keys security check failed: public.api_keys does not exist';
@@ -27,15 +26,17 @@ BEGIN
   IF has_table_privilege('anon', 'public.api_keys', 'SELECT')
      OR has_table_privilege('anon', 'public.api_keys', 'INSERT')
      OR has_table_privilege('anon', 'public.api_keys', 'UPDATE')
-     OR has_table_privilege('anon', 'public.api_keys', 'DELETE') THEN
-    RAISE EXCEPTION 'api_keys security check failed: anon has direct table privileges';
+     OR has_table_privilege('anon', 'public.api_keys', 'DELETE')
+     OR has_any_column_privilege('anon', 'public.api_keys', 'SELECT, INSERT, UPDATE') THEN
+    RAISE EXCEPTION 'api_keys security check failed: anon has direct table or column privileges';
   END IF;
 
   IF has_table_privilege('authenticated', 'public.api_keys', 'SELECT')
      OR has_table_privilege('authenticated', 'public.api_keys', 'INSERT')
      OR has_table_privilege('authenticated', 'public.api_keys', 'UPDATE')
-     OR has_table_privilege('authenticated', 'public.api_keys', 'DELETE') THEN
-    RAISE EXCEPTION 'api_keys security check failed: authenticated has direct table privileges';
+     OR has_table_privilege('authenticated', 'public.api_keys', 'DELETE')
+     OR has_any_column_privilege('authenticated', 'public.api_keys', 'SELECT, INSERT, UPDATE') THEN
+    RAISE EXCEPTION 'api_keys security check failed: authenticated has direct table or column privileges';
   END IF;
 
   IF NOT has_table_privilege('service_role', 'public.api_keys', 'SELECT')
@@ -64,9 +65,15 @@ BEGIN
     AND tablename = 'api_keys'
     AND policyname = 'Developers can read their own API keys'
     AND cmd = 'SELECT'
-    AND roles @> ARRAY['authenticated']::name[]
-    AND qual ILIKE '%auth.uid()%'
-    AND qual ILIKE '%user_id%';
+    AND roles = ARRAY['authenticated']::name[]
+    AND permissive = 'PERMISSIVE'
+    AND with_check IS NULL
+    -- Match only the two reviewed PostgreSQL deparse forms. Fail closed on any
+    -- semantic or textual drift; do not strip operators or predicates.
+    AND regexp_replace(qual, '[[:space:]]+', ' ', 'g') IN (
+      '(auth.uid() = user_id)',
+      '(( SELECT auth.uid() AS uid) = user_id)'
+    );
 
   IF v_expected_policy_count <> 1 THEN
     RAISE EXCEPTION
@@ -76,3 +83,4 @@ BEGIN
   RAISE NOTICE 'api_keys security check passed: RLS, no anon/authenticated CRUD grants, service_role CRUD, and owner-scoped SELECT policy.';
 END;
 $api_keys_security_check$;
+
