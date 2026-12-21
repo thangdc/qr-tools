@@ -16,6 +16,20 @@ export interface EquipmentMaintenanceData {
   maintenanceNote?: string;
 }
 
+/** Detect collisions using the same trimmed, case-sensitive ID as inline imports. */
+export function findDuplicateEquipmentCodes(codes: readonly unknown[]) {
+  const firstRows = new Map<string, number>();
+  const duplicates: Array<{ code: string; row: number; firstRow: number }> = [];
+  codes.forEach((value, index) => {
+    const code = String(value ?? '').trim();
+    if (!code) return; // Required-field validation handles empties.
+    const firstRow = firstRows.get(code);
+    if (firstRow !== undefined) duplicates.push({ code, row: index + 1, firstRow });
+    else firstRows.set(code, index + 1);
+  });
+  return duplicates;
+}
+
 export const equipmentMaintenanceWorkflow: WorkflowDefinition = {
   id: "equipment-maintenance",
   version: 1,

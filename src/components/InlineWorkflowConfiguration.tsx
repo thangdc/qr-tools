@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Download, Plus, Settings2, Trash2, Upload } from 'lucide-react';
 import type { WorkflowFieldDefinition, WorkflowInputSource, WorkflowRecord, WorkflowValueType } from '../workflows/configuration';
 import { mapWorkflowInput, validateWorkflowRecord } from '../workflows/configuration';
+import { findDuplicateEquipmentCodes } from '../../packages/workflows/equipment-maintenance/src/index.ts';
 
 const STORAGE_PREFIX = 'qr_tools_inline_workflow_definitions_v1';
 const sources: WorkflowInputSource[] = ['manual', 'excel', 'csv', 'json', 'google-sheets', 'api', 'qr'];
@@ -99,7 +100,17 @@ export const InlineWorkflowConfiguration: React.FC<Props> = ({ workflowId, onApp
   const parsed = useMemo(() => { try { if (source === 'json') { const value = JSON.parse(input || '[]'); const rows = Array.isArray(value) ? value : (Array.isArray(value?.data) ? value.data : [value]); return rows.filter((row: unknown) => row && typeof row === 'object') as WorkflowRecord[]; } return parseTabular(input); } catch { return []; } }, [input, source]);
   const inputSource: WorkflowInputSource = source === 'google-sheets' ? 'google-sheets' : source === 'api' ? 'api' : source === 'json' ? 'json' : 'excel';
   const preview = useMemo(() => parsed.map(row => mapWorkflowInput(definition, inputSource, row)), [definition, parsed, inputSource]);
-  const issues = useMemo(() => preview.flatMap((row, index) => validateWorkflowRecord(definition, row).issues.map(issue => ({ ...issue, row: index + 1 }))), [definition, preview]);
+  const issues = useMemo(() => {
+    const rowIssues = preview.flatMap((row, index) => validateWorkflowRecord(definition, row).issues.map(issue => ({ ...issue, row: index + 1 })));
+    if (workflowId === 'equipment-maintenance') {
+      const label = definition.fields.find(field => field.key === 'assetCode')?.label ?? 'Mã thiết bị';
+      for (const duplicate of findDuplicateEquipmentCodes(preview.map(row => row.assetCode))) {
+        rowIssues.push({ field: 'assetCode', label, code: 'duplicate', row: duplicate.row,
+          message: `Mã trùng "${duplicate.code}" với dòng ${duplicate.firstRow}.` });
+      }
+    }
+    return rowIssues;
+  }, [definition, preview, workflowId]);
   const enabledOutputs = definition.outputs.filter(output => output.enabled);
   const toggleOutput = (kind: 'csv' | 'record' | 'qr' | 'webhook', enabled: boolean) => setDefinition(current => ({ ...current, outputs: [...current.outputs.filter(output => output.kind !== kind), { id: kind, label: ({csv:'Xuất CSV',record:'Xuất JSON',qr:'Nội dung QR',webhook:'Gửi API/Webhook'} as Record<string,string>)[kind], kind, enabled }] }));
   const readFile = async (file?: File) => { if (!file) return; try { const text = await file.text(); setInput(text); setSource(file.name.toLowerCase().endsWith('.json') ? 'json' : 'excel'); setMessage('Đã đọc ' + file.name + '.'); } catch { setMessage('Không đọc được tệp.'); } };

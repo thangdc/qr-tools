@@ -11,7 +11,7 @@ import { createExcelDataSource, createXlsxParser } from '../../packages/connecto
 import { WorkflowImportService } from '../../packages/workflow-engine/src/index.ts';
 import { DefaultScanRuntime } from '../../packages/workflow-engine/src/scan.ts';
 import type { WorkflowPersistence } from '../../packages/workflow-engine/src/persistence.ts';
-import { equipmentMaintenanceWorkflow } from '../../packages/workflows/equipment-maintenance/src/index.ts';
+import { equipmentMaintenanceWorkflow, findDuplicateEquipmentCodes } from '../../packages/workflows/equipment-maintenance/src/index.ts';
 import { importEquipmentMaintenance } from '../../packages/workflows/equipment-maintenance/src/import.ts';
 import { InlineWorkflowConfiguration } from './InlineWorkflowConfiguration';
 import { qrPayloadDecoder, qrPayloadEncoder } from '../../packages/qr-engine/src/index.ts';
@@ -77,6 +77,12 @@ export const EquipmentMaintenanceWorkflow: React.FC<Props> = ({ onBack, commerci
   };
 
   const applyConfiguredRows = async (rows: Array<Record<string, unknown>>) => {
+    // Guard the entire batch before any session write, even if preview is bypassed.
+    const [duplicate] = findDuplicateEquipmentCodes(rows.map(row => row.assetCode));
+    if (duplicate) {
+      setError(`Dòng ${duplicate.row}: mã thiết bị "${duplicate.code}" trùng với dòng ${duplicate.firstRow}. Không áp dụng dữ liệu.`);
+      return;
+    }
     const imported: WorkflowRecord[] = rows.map(row => ({
       workflowId: equipmentMaintenanceWorkflow.id,
       workflowVersion: equipmentMaintenanceWorkflow.version,

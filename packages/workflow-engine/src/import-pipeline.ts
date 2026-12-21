@@ -50,8 +50,9 @@ export class WorkflowImportService {
     const rows = await source.load();
     const records: WorkflowRecord[] = [];
     const qrPayloads: string[] = [];
+    const firstRows = new Map<string, number>();
 
-    for (const row of rows) {
+    for (const [index, row] of rows.entries()) {
       const mapped = mapper.map(row, definition);
       const record = createRecord(mapped);
       const validation = validator.validate(record, definition);
@@ -64,7 +65,13 @@ export class WorkflowImportService {
         throw new Error(`Workflow import validation failed: ${details}`);
       }
 
-      await this.options.persistence.records.save(record);
+      // Validate the complete batch before persisting, using the record identity.
+      const identity = JSON.stringify([record.workflowId, record.workflowVersion, record.recordId]);
+      const firstRow = firstRows.get(identity);
+      if (firstRow !== undefined) {
+        throw new Error(`Workflow import validation failed: duplicate record ID "${record.recordId}" on row ${index + 1} (first on row ${firstRow}).`);
+      }
+      firstRows.set(identity, index + 1);
 
       records.push(record);
       qrPayloads.push(
@@ -76,6 +83,7 @@ export class WorkflowImportService {
       );
     }
 
+    for (const record of records) await this.options.persistence.records.save(record);
     return { records, qrPayloads };
   }
 }
