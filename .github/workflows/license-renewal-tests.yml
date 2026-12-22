@@ -1,0 +1,38 @@
+name: License renewal offline regression
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "src/components/ProModal.tsx"
+      - "src/services/checkoutConfirmation.ts"
+      - "supabase/functions/_shared/dispatch-license-email.ts"
+      - "supabase/functions/send-license-email/**"
+      - "supabase/functions/sepay-ipn/**"
+      - "supabase/functions/sepay-webhook/**"
+      - "tests/license-renewal*.mjs"
+      - ".github/workflows/license-renewal-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  offline-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Offline payment and license regression
+        run: node --experimental-transform-types --test tests/license-renewal.test.mjs tests/equipment-maintenance-duplicates.test.mjs
+      - name: Install frontend test dependencies
+        run: npm install --no-audit --no-fund
+      - name: Mock Pro renewal in Chrome
+        run: |
+          export CHROME_PATH="$(command -v google-chrome || command -v chromium)"
+          test -x "$CHROME_PATH"
+          node tests/license-renewal-browser.mjs
