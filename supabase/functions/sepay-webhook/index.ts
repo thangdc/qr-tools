@@ -1,5 +1,6 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { withSupabase } from "npm:@supabase/server@^1";
+import { dispatchLicenseEmail } from "../_shared/dispatch-license-email.ts";
 
 function json(data: Record<string, unknown>, status = 200) {
   return Response.json(data, { status, headers: { "Content-Type": "application/json" } });
@@ -21,26 +22,6 @@ async function verifySignature(body: string, signature: string, timestamp: strin
   return timingSafeEqual(new TextEncoder().encode(expected), new TextEncoder().encode(signature));
 }
 
-async function sendLicenseEmail(orderCode: string) {
-  const url = (Deno.env.get("SUPABASE_URL") || "") + "/functions/v1/send-license-email";
-  const keys = JSON.parse(Deno.env.get("SUPABASE_SECRET_KEYS") || "{}");
-  const key = keys.default || "";
-  if (!key) {
-    console.error("Supabase secret key unavailable for email dispatch.");
-    return;
-  }
-  try {
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { apikey: key, "Content-Type": "application/json" },
-      body: JSON.stringify({ orderCode }),
-    });
-    if (!response.ok) console.error("License email dispatch failed:", response.status, await response.text());
-  } catch (error) {
-    console.error("License email dispatch error:", error);
-  }
-}
-
 Deno.serve(withSupabase({ auth: [] }, async (req, ctx) => {
   if (req.method !== "POST") return json({ success: false, message: "Method Not Allowed." }, 405);
 
@@ -56,6 +37,18 @@ Deno.serve(withSupabase({ auth: [] }, async (req, ctx) => {
   const amount = Number(data.transferAmount ?? 0);
   const code = String(data.code ?? "").trim().toUpperCase();
   if (!transactionId || transferType !== "in" || !Number.isFinite(amount) || amount <= 0) return json({ success: true });
+
+  const sendLicenseEmail = (orderCode: string) => dispatchLicenseEmail(orderCode, {
+    getEnv: (name) => Deno.env.get(name),
+    request: fetch,
+    recordFailure: async (failure) => {
+      const { error } = await ctx.supabaseAdmin.from("orders").update({
+        license_email_error: failure, updated_at: new Date().toISOString(),
+      }).eq("order_code", orderCode).eq("status", "paid").eq("product_code", "vietsoft-qr")
+        .is("license_email_sent_at", null).is("license_email_error", null);
+      if (error) throw new Error("Email dispatch tracking failed");
+    },
+  });
 
   const { data: existing } = await ctx.supabaseAdmin.from("payment_transactions").select("id")
     .eq("provider", "sepay").eq("provider_transaction_id", transactionId).maybeSingle();
@@ -76,7 +69,7 @@ Deno.serve(withSupabase({ auth: [] }, async (req, ctx) => {
         }
         return json({ success: true });
       }
-      await sendLicenseEmail(code);
+      if (existingOrder?.status === "paid" && existingOrder.product_code === "vietsoft-qr") await sendLicenseEmail(code);
     }
     return json({ success: true });
   }
@@ -104,7 +97,7 @@ Deno.serve(withSupabase({ auth: [] }, async (req, ctx) => {
     .select("id,order_code,product_code,amount,status").eq("order_code", code).maybeSingle();
 
   if (!order || order.status !== "pending") {
-    if (order?.status === "paid") await sendLicenseEmail(code);
+    if (order?.status === "paid" && order.product_code === "vietsoft-qr") await sendLicenseEmail(code);
     return json({ success: true });
   }
 
