@@ -7,6 +7,9 @@ on:
       - "src/components/ProModal.tsx"
       - "src/services/checkoutConfirmation.ts"
       - "supabase/functions/_shared/dispatch-license-email.ts"
+      - "supabase/functions/_shared/verified-qr-payment.ts"
+      - "supabase/migrations/*_qr_tools_verified_late_payment.sql"
+      - "tests/verified-payment-*.sql"
       - "supabase/functions/order-status/**"
       - "supabase/functions/send-license-email/**"
       - "supabase/functions/sepay-ipn/**"
@@ -20,7 +23,18 @@ permissions:
 jobs:
   offline-regression:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: qr_fixture_only
+          POSTGRES_DB: qr_test
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -30,6 +44,26 @@ jobs:
           node-version: "24"
       - name: Offline payment and license regression
         run: node --experimental-transform-types --test tests/license-renewal.test.mjs tests/equipment-maintenance-duplicates.test.mjs
+      - name: Isolated PostgreSQL late-payment contract
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          test -n "$PG_CONTAINER"
+          pg() { docker exec -i "$PG_CONTAINER" psql -U postgres -d qr_test -v ON_ERROR_STOP=1 "$@"; }
+          pg < tests/verified-payment-fixture.sql
+          pg < supabase/migrations/20261228030157_qr_tools_verified_late_payment.sql
+          pg < tests/verified-payment-regression.sql
+          # Invoke two different orders concurrently with the same provider ID.
+          # The wrapper lock must allow exactly one license and route the other to review.
+          pg -c "set role service_role; select * from public.complete_verified_qr_tools_payment('CONCURRENT-A','TX-CONCURRENT',59000,'VND','sepay_gateway','sepay','ref',now()-interval '15 min','transaction_date');" &
+          a=$!
+          pg -c "set role service_role; select * from public.complete_verified_qr_tools_payment('CONCURRENT-B','TX-CONCURRENT',59000,'VND','sepay_gateway','sepay','ref',now()-interval '15 min','transaction_date');" &
+          b=$!
+          wait "$a"
+          wait "$b"
+          test "$(pg -Atc "select count(*) from public.fixture_licenses where order_code like 'CONCURRENT-%'")" = 1
+          test "$(pg -Atc "select count(*) from public.qr_payment_reconciliations where transaction_id='TX-CONCURRENT' and reason='TRANSACTION_CONFLICT'")" = 1
       - name: Install frontend test dependencies
         run: npm install --no-audit --no-fund
       - name: Mock Pro renewal in Chrome

@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 import { dispatchLicenseEmail } from '../supabase/functions/_shared/dispatch-license-email.ts';
+import { completeVerifiedQrPayment, paymentEvidence } from '../supabase/functions/_shared/verified-qr-payment.ts';
 import { shouldPollCheckout, isConfirmedActivation, licenseDaysRemaining } from '../src/services/checkoutConfirmation.ts';
 
 const env = { SUPABASE_URL: 'https://mock.invalid', SUPABASE_SECRET_KEYS: '{"default":"fake"}',
@@ -13,9 +14,9 @@ const fakeOrder = () => ({ id: 'order-1', order_code: 'SAMPLE', product_code: 'v
   plan: 'monthly', amount: 59000, email: 'mock@example.invalid', metadata: { licenseKey: 'FAKE', licenseExpiresAt: '2099-01-01' },
   license_email_sent_at: null, license_email_id: null, license_email_error: null });
 
-function adminFor(order, { rpcError = false, updateError = false } = {}) {
-  const updates = [], rpcs = [];
-  return { updates, rpcs, from(table) {
+function adminFor(order, { rpcError = false, updateError = false, outcome = "fulfilled", reason = "CONFIRMED" } = {}) {
+  const updates = [], rpcs = [], rpcArgs = [];
+  return { updates, rpcs, rpcArgs, from(table) {
     if (table === 'payment_transactions') {
       const tx = { select: () => tx, eq: () => tx, maybeSingle: async () => ({ data: { id: 'duplicate-tx' }, error: null }) };
       return tx;
@@ -36,7 +37,7 @@ function adminFor(order, { rpcError = false, updateError = false } = {}) {
       }).then(resolve, reject),
     };
     return query;
-  }, async rpc(name) { rpcs.push(name); return { data: [], error: rpcError ? { message: 'mock' } : null }; } };
+  }, async rpc(name,args) { rpcs.push(name); rpcArgs.push(args); return { data: name === "complete_verified_qr_tools_payment" ? [{outcome,reason}] : [], error: rpcError ? { message: 'mock' } : null }; } };
 }
 
 function handler(slug, admin, fetchMock, overrides = {}) {
@@ -45,25 +46,25 @@ function handler(slug, admin, fetchMock, overrides = {}) {
   // Substitute only the runtime imports; the actual deployed handler body is executed.
   const source = stripTypeScriptTypes(input.replace(/^import .*;$/gm, ''), { mode: 'transform' });
   const Deno = { serve: (f) => entry = f, env: { get: (key) => ({ ...env, ...overrides })[key] } };
-  new Function('Deno', 'withSupabase', 'createClient', 'fetch', 'dispatchLicenseEmail', 'console', source)(
+  new Function('Deno', 'withSupabase', 'createClient', 'fetch', 'dispatchLicenseEmail', 'completeVerifiedQrPayment', 'console', source)(
     Deno, (_opts, fn) => req => fn(req, { supabaseAdmin: admin }), () => admin, fetchMock,
-    dispatchLicenseEmail, { error: () => {} },
+    dispatchLicenseEmail, completeVerifiedQrPayment, { error: () => {} },
   );
   return entry;
 }
 const json = (value, status = 200) => Response.json(value, { status });
 const mailReq = () => new Request('https://mock.invalid/send-license-email', {
   method: 'POST', body: JSON.stringify({ orderCode: 'SAMPLE' }) });
-const ipnReq = () => new Request('https://mock.invalid/sepay-ipn', {
+const ipnReq = (transaction = {}, order = {}, timestamp = undefined) => new Request('https://mock.invalid/sepay-ipn', {
   method: 'POST', headers: { 'X-Secret-Key': 'fake-ipn' },
-  body: JSON.stringify({ notification_type: 'ORDER_PAID', order: { order_invoice_number: 'SAMPLE', order_amount: 59000 },
-    transaction: { transaction_id: 'MOCK-TX', transaction_amount: 59000 } }) });
+  body: JSON.stringify({ timestamp, notification_type: 'ORDER_PAID', order: { order_invoice_number: 'SAMPLE', order_amount: 59000, order_status:'CAPTURED',order_currency:'VND',...order },
+    transaction: { transaction_id: 'MOCK-TX', transaction_amount: 59000,transaction_type:'PAYMENT',transaction_status:'APPROVED',transaction_currency:'VND',...transaction } }) });
 
 test('Gateway IPN dispatches license email only after successful payment RPC', async () => {
   const order = fakeOrder(), admin = adminFor(order);
   let emailCalls = 0;
   const ipn = handler('sepay-ipn', admin, async (url, req) => {
-    assert.equal(admin.rpcs[0], 'complete_qr_tools_order');
+    assert.equal(admin.rpcs[0], 'complete_verified_qr_tools_payment');
     assert.equal(url, 'https://mock.invalid/functions/v1/send-license-email');
     assert.deepEqual(JSON.parse(req.body), { orderCode: 'SAMPLE' });
     emailCalls++; return json({ success: true });
@@ -92,17 +93,17 @@ test('Gateway rejects invalid auth without calling payment or email', async () =
   assert.equal((await handler('sepay-ipn', admin, async () => assert.fail())(req)).status, 401);
   assert.equal(admin.rpcs.length, 0);
 });
-async function webhookReq() {
+async function webhookReq(fields={}) {
   const ts = Math.floor(Date.now()/1000);
-  const body = JSON.stringify({ id: 'mock-tx', transferType: 'in', transferAmount: 59000, code: 'SAMPLE' });
+  const body = JSON.stringify({ id: 'mock-tx', transferType: 'in', transferAmount: 59000, code: 'SAMPLE', ...fields });
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(env.SEPAY_WEBHOOK_SECRET), { name:'HMAC', hash:'SHA-256' }, false, ['sign']);
   const digest = await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(ts+'.'+body));
   const signature = 'sha256='+Buffer.from(digest).toString('hex');
   return new Request('https://mock.invalid/webhook',{method:'POST',headers:{'X-SePay-Timestamp':String(ts),'X-SePay-Signature':signature},body});
 }
-test('Signed webhook replay dispatches only for paid QR orders', async () => {
+test('Signed webhook fulfillment/review outcome controls email dispatch', async () => {
   for (const status of ['paid','pending']) {
-    const order = {...fakeOrder(),status}, admin=adminFor(order);
+    const order = {...fakeOrder(),status}, admin=adminFor(order,{outcome:status==='paid'?'fulfilled':'review_required'});
     let calls=0;
     const hook=handler('sepay-webhook',admin,async()=>{calls++;return json({},503)});
     assert.equal((await hook(await webhookReq())).status,200);
@@ -298,4 +299,51 @@ test('order status: existing paid and unexpired pending paths remain unchanged',
   assert.equal(b.body.status,'pending'); assert.equal(b.body.licenseKey,undefined); assert.equal(pending.writes,0);
   const wrong=await fetchMockOrderStatus(orderStatusAdmin(),{email:'wrong@example.invalid'});
   assert.equal(wrong.http,404); assert.equal(wrong.body.licenseKey,undefined);
+});
+
+
+test('SePay evidence parser accepts explicit timezone but refuses naive dates',()=>{
+  assert.deepEqual(paymentEvidence('2026-12-28 09:30:00+07:00'),{at:'2026-12-28T02:30:00.000Z',kind:'transaction_date'});
+  assert.deepEqual(paymentEvidence('2026-12-28 09:30:00'),{at:null,kind:'none'});
+  assert.equal(paymentEvidence('2026-02-30T08:00:00Z').at,null);
+  assert.equal(paymentEvidence('2026-12-28T09:00:00+14:10').at,null);
+  assert.equal(paymentEvidence(null,1798423200).kind,'notification_bound');
+  assert.equal(paymentEvidence(null,'not epoch').at,null);
+});
+test('Expired QR Gateway uses verified RPC and passes timestamp/amount/currency evidence',async()=>{
+  const admin=adminFor({...fakeOrder(),status:'expired'});
+  let mail=0;
+  const hook=handler('sepay-ipn',admin,async()=>{mail++;return json({success:true})});
+  const response=await hook(ipnReq({transaction_date:'2026-12-28T02:00:00Z'}));
+  assert.equal(response.status,200); assert.equal(admin.rpcs[0],'complete_verified_qr_tools_payment');
+  assert.equal(admin.rpcArgs[0].p_payment_evidence_at,'2026-12-28T02:00:00.000Z');
+  assert.equal(admin.rpcArgs[0].p_evidence_kind,'transaction_date');
+  assert.equal(admin.rpcArgs[0].p_currency,'VND'); assert.equal(admin.rpcArgs[0].p_transaction_amount,59000);
+  assert.equal(mail,1);
+});
+test('Gateway reconciliation acknowledges durable review and never sends license email',async()=>{
+  const admin=adminFor({...fakeOrder(),status:'expired'},{outcome:'review_required',reason:'PAYMENT_TIME_UNVERIFIED'});
+  const r=await handler('sepay-ipn',admin,async()=>assert.fail('no mail'))(ipnReq({transaction_date:'2026-12-28 02:00:00'}));
+  assert.equal(r.status,200); assert.equal((await r.json()).reviewRequired,true);
+  assert.equal(admin.rpcArgs[0].p_payment_evidence_at,null); assert.equal(admin.rpcArgs[0].p_evidence_kind,'none');
+});
+test('Gateway rejects unconfirmed payment or missing/fractional transaction amount',async()=>{
+  for(const tx of [{transaction_status:'FAILED'},{transaction_amount:undefined},{transaction_amount:'59000.5'}]){
+    const admin=adminFor(fakeOrder());
+    const r=await handler('sepay-ipn',admin,async()=>assert.fail('no mail'))(ipnReq(tx));
+    assert.equal(r.status,400); assert.equal(admin.rpcs.length,0);
+  }
+});
+test('Signed bank webhook passes authoritative evidence to QR RPC even if expired and prior receipt exists',async()=>{
+  const admin=adminFor({...fakeOrder(),status:'expired'});
+  let mail=0;
+  const response=await handler('sepay-webhook',admin,async()=>{mail++;return json({success:true})})(await webhookReq({transactionDate:'2026-12-28T02:00:00Z',currency:'VND'}));
+  assert.equal(response.status,200); assert.equal(admin.rpcs[0],'complete_verified_qr_tools_payment');
+  assert.equal(admin.rpcArgs[0].p_provider,'sepay'); assert.equal(admin.rpcArgs[0].p_evidence_kind,'transaction_date');
+  assert.equal(mail,1);
+});
+test('Unrecognized RPC outcome fails closed rather than ack or send mail',async()=>{
+  const admin=adminFor(fakeOrder(),{outcome:'unknown'});
+  const response=await handler('sepay-ipn',admin,async()=>assert.fail('no mail'))(ipnReq());
+  assert.equal(response.status,500);
 });
