@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Check, Copy, KeyRound, Loader2, ExternalLink, Sparkles, X } from 'lucide-react';
 import { useLanguage } from '../i18n';
 import { trackEvent, trackPurchase } from '../utils/analytics';
@@ -36,6 +36,14 @@ export const ProModal: React.FC<ProModalProps> = ({ isOpen, onClose, isPro, onTo
   const [message, setMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [paymentPaused, setPaymentPaused] = useState(false);
+  const [pollEpoch, setPollEpoch] = useState(0);
+  const pollWindow = useRef<{ orderCode: string; startedAt: number } | null>(null);
+  const checkoutInFlight = useRef(false);
+  const activationRequest = useRef<{ orderCode: string; key: string; promise: ReturnType<typeof activateProLicense> } | null>(null);
+  const trackedOrder = useRef('');
+  const latest = useRef({ onTogglePro, tx });
+  latest.current = { onTogglePro, tx };
   const [expiresAt, setExpiresAt] = useState<string | null>(null);
   const [activePanel, setActivePanel] = useState<'active' | 'checkout' | 'license'>('active');
   const [copied, setCopied] = useState(false);
@@ -48,7 +56,17 @@ export const ProModal: React.FC<ProModalProps> = ({ isOpen, onClose, isPro, onTo
   const ORDER_SESSION_KEY = 'qr_tools_checkout_session';
   const ORDER_POLL_TIMEOUT_MS = 10 * 60 * 1000;
 
+  const readOrderSession = (expectedOrderCode?: string) => {
+    try {
+      const raw = localStorage.getItem(ORDER_SESSION_KEY);
+      if (!raw) return null;
+      const saved = JSON.parse(raw) as { email?: string; orderCode?: string; startedAt?: number; paidConfirmed?: boolean };
+      return expectedOrderCode && saved.orderCode !== expectedOrderCode ? null : saved;
+    } catch { return null; }
+  };
+
   const clearOrderSession = () => {
+    pollWindow.current = null;
     try { localStorage.removeItem(ORDER_SESSION_KEY); } catch { /* ignore storage errors */ }
   };
 
@@ -95,21 +113,12 @@ export const ProModal: React.FC<ProModalProps> = ({ isOpen, onClose, isPro, onTo
         paidConfirmed?: boolean;
       };
       if (saved.email && saved.orderCode) {
-        if (saved.startedAt && Date.now() - saved.startedAt > ORDER_POLL_TIMEOUT_MS) {
-          // Keep a confirmed paid order recoverable; restart only its bounded status check.
-          if (saved.paidConfirmed) {
-            saved.startedAt = Date.now();
-            localStorage.setItem(ORDER_SESSION_KEY, JSON.stringify(saved));
-          } else {
-            clearOrderSession();
-            setPaymentStarted(false);
-            setPaymentReceived(false);
-            setPaidLicenseKey('');
-            setOrderCode('');
-            setAmount(0);
-            return;
-          }
+        if (!saved.startedAt || Date.now() - saved.startedAt >= ORDER_POLL_TIMEOUT_MS) {
+          // A local polling window is not an authoritative order expiry.
+          saved.startedAt = Date.now();
+          try { localStorage.setItem(ORDER_SESSION_KEY, JSON.stringify(saved)); } catch { /* retain the current session */ }
         }
+        pollWindow.current = { orderCode: saved.orderCode, startedAt: saved.startedAt || Date.now() };
         setPaymentReceived(!!saved.paidConfirmed);
         setEmail(saved.email);
         setOrderCode(saved.orderCode);
@@ -167,17 +176,33 @@ export const ProModal: React.FC<ProModalProps> = ({ isOpen, onClose, isPro, onTo
     if (!shouldPollCheckout(isOpen, paymentStarted, orderCode, email)) return;
     let cancelled = false;
     let inFlight = false;
-    let paidConfirmed = paymentReceived;
+    setPaymentPaused(false);
+    let paidConfirmed = paymentReceived || !!readOrderSession(orderCode)?.paidConfirmed || activationRequest.current?.orderCode === orderCode;
+    const tx = (vi: string, en: string) => latest.current.tx(vi, en);
+    const onTogglePro = (value: boolean) => latest.current.onTogglePro(value);
+    let pollPaused = false;
+    let settled = false;
+    const showPaused = () => {
+      if (cancelled || settled) return;
+      setPaymentPaused(true);
+      setChecking(false);
+      setLoading(false);
+      setMessage(paidConfirmed
+        ? tx('Đã thanh toán. Tiếp tục kiểm tra để kích hoạt License. Không thanh toán lại.', 'Payment received. Resume checking to activate the license. Do not pay again.')
+        : tx('Tạm dừng kiểm tra. Tiếp tục kiểm tra đơn hàng hiện tại; không thanh toán lại.', 'Payment checking paused. Resume checking the existing order; do not pay again.'));
+    };
 
     const check = async () => {
-      if (cancelled || inFlight) return;
+      if (cancelled || inFlight || pollPaused || settled) return;
       inFlight = true;
       setChecking(true);
       try {
         const result = await getOrderStatus(email, orderCode);
         if (cancelled) return;
 
-        if (!paidConfirmed && (result.status === 'expired' || result.status === 'cancelled')) {
+        paidConfirmed = paidConfirmed || !!readOrderSession(orderCode)?.paidConfirmed;
+        if (!paidConfirmed && result.success && (result.status === 'expired' || result.status === 'cancelled')) {
+          settled = true;
           clearOrderSession();
           setPaymentStarted(false);
           setOrderCode('');
@@ -205,11 +230,20 @@ export const ProModal: React.FC<ProModalProps> = ({ isOpen, onClose, isPro, onTo
         setLoading(true);
 
         try {
-          const activation = await activateProLicense(
-            email.trim(),
-            result.licenseKey,
-            getDeviceId(),
-          );
+          // Reuse an in-flight (or confirmed) activation across close/reopen in this modal.
+          const existing = activationRequest.current;
+          const request = existing?.orderCode === orderCode && existing.key === result.licenseKey
+            ? existing
+            : { orderCode, key: result.licenseKey, promise: activateProLicense(email.trim(), result.licenseKey, getDeviceId()) };
+          activationRequest.current = request;
+          let activation;
+          try {
+            activation = await request.promise;
+          } catch (error) {
+            if (activationRequest.current === request) activationRequest.current = null;
+            throw error;
+          }
+          if (!isConfirmedActivation(activation) && activationRequest.current === request) activationRequest.current = null;
 
           if (cancelled) return;
 
@@ -222,6 +256,11 @@ export const ProModal: React.FC<ProModalProps> = ({ isOpen, onClose, isPro, onTo
             return;
           }
 
+          settled = true;
+          let lastTracked = '';
+          try { lastTracked = localStorage.getItem('qr_tools_last_paid_order_code') || ''; } catch { /* ignore storage errors */ }
+          const shouldTrack = trackedOrder.current !== orderCode && lastTracked !== orderCode;
+          trackedOrder.current = orderCode;
           setExpiresAt(activation.expiresAt!);
           setActiveDevices(activation.activeDevices ?? null);
           setMaxDevices(activation.maxDevices ?? null);
@@ -239,11 +278,11 @@ export const ProModal: React.FC<ProModalProps> = ({ isOpen, onClose, isPro, onTo
           setPaidLicenseKey('');
           setOrderCode('');
           setAmount(0);
-          trackEvent('pro_payment_confirmed', { plan, amount });
-          if (amount > 0) {
-            trackPurchase({ transactionId: orderCode, value: amount, plan });
+          if (shouldTrack) {
+            trackEvent('pro_payment_confirmed', { plan, amount });
+            if (amount > 0) trackPurchase({ transactionId: orderCode, value: amount, plan });
+            trackEvent('pro_license_activated', { source: 'payment', plan });
           }
-          trackEvent('pro_license_activated', { source: 'payment', plan });
           onTogglePro(true);
           setActivePanel('active');
           setMessage(tx(
@@ -261,49 +300,34 @@ export const ProModal: React.FC<ProModalProps> = ({ isOpen, onClose, isPro, onTo
         // Best-effort polling.
       } finally {
         inFlight = false;
-        if (!cancelled) setChecking(false);
+        if (!cancelled) {
+          setChecking(false);
+          if (pollPaused && !settled) showPaused();
+        }
       }
     };
 
-    const startedAt = (() => {
-      try {
-        const raw = localStorage.getItem(ORDER_SESSION_KEY);
-        return raw ? Number((JSON.parse(raw) as { startedAt?: number }).startedAt || 0) : 0;
-      } catch { return 0; }
-    })();
-    if (startedAt && Date.now() - startedAt > ORDER_POLL_TIMEOUT_MS && !paidConfirmed) {
-      clearOrderSession();
-      setPaymentStarted(false);
-      setOrderCode('');
-      setAmount(0);
-      setChecking(false);
-      return;
-    }
-
+    const startedAt = pollWindow.current?.orderCode === orderCode
+      ? pollWindow.current.startedAt
+      : Number(readOrderSession(orderCode)?.startedAt || Date.now());
+    const elapsed = Math.max(0, Date.now() - startedAt);
+    const remaining = elapsed >= ORDER_POLL_TIMEOUT_MS ? ORDER_POLL_TIMEOUT_MS : Math.max(1000, ORDER_POLL_TIMEOUT_MS - elapsed);
     const timer = window.setInterval(check, 4000);
     const timeout = window.setTimeout(() => {
-      if (cancelled) return;
-      cancelled = true;
+      if (cancelled || settled) return;
+      // Pause new polls, but let an already-started check/activation finish.
+      // The unresolved order remains recoverable on close/reopen.
+      pollPaused = true;
       window.clearInterval(timer);
-      setPaymentStarted(false);
-      setChecking(false);
-      setLoading(false);
-      if (paidConfirmed) {
-        setMessage(tx('Đã thanh toán. Hãy thử kích hoạt License hoặc đóng rồi mở lại để kiểm tra đơn hàng. Không thanh toán lại.', 'Payment received. Retry activation or reopen to check the order. Do not pay again.'));
-        return;
-      }
-      clearOrderSession();
-      setOrderCode('');
-      setAmount(0);
-      setMessage(tx('Đã hết thời gian chờ thanh toán. Nếu bạn đã thanh toán, hãy mở lại hoặc kiểm tra đơn hàng sau.', 'Payment confirmation timed out. If you already paid, reopen the dialog or check the order again later.'));
-    }, Math.max(1000, ORDER_POLL_TIMEOUT_MS - (startedAt ? Date.now() - startedAt : 0)));
+      if (!inFlight) showPaused();
+    }, remaining);
     void check();
     return () => {
       cancelled = true;
       window.clearInterval(timer);
       window.clearTimeout(timeout);
     };
-  }, [email, isOpen, paymentStarted, onTogglePro, orderCode, plan, amount, tx]);
+  }, [email, isOpen, paymentStarted, orderCode, plan, amount, pollEpoch]);
 
   if (!isOpen) return null;
 
@@ -415,6 +439,10 @@ table{width:100%;border-collapse:collapse}th,td{padding:12px 0;border-bottom:1px
 
   const openCheckout = () => {
     trackEvent('pro_checkout_open', { source: isPro || licenseKey ? 'renew' : 'upgrade' });
+    if (paymentStarted || orderCode || readOrderSession()?.orderCode) {
+      setActivePanel('checkout');
+      return;
+    }
     setMessage(null);
     setPaymentStarted(false);
     setPaymentReceived(false);
@@ -437,12 +465,17 @@ table{width:100%;border-collapse:collapse}th,td{padding:12px 0;border-bottom:1px
   };
 
   const startCheckout = async () => {
-    if (paymentReceived) return;
+    if (paymentReceived || paymentStarted || orderCode || loading || checkoutInFlight.current) return;
+    if (readOrderSession()?.orderCode) {
+      setMessage(tx('Đã có đơn hàng. Mở lại để kiểm tra, không thanh toán lại.', 'An order already exists. Reopen to check it; do not pay again.'));
+      return;
+    }
     if (!email.trim()) {
       setMessage(tx('Vui lòng nhập email nhận License.', 'Enter the email for your license.'));
       return;
     }
 
+    checkoutInFlight.current = true;
     setLoading(true);
     setMessage(null);
     try {
@@ -454,13 +487,14 @@ table{width:100%;border-collapse:collapse}th,td{padding:12px 0;border-bottom:1px
       trackEvent('pro_checkout_started', { plan, amount: result.amount || 0 });
       setOrderCode(result.orderCode);
       setAmount(result.amount || 0);
+      pollWindow.current = { orderCode: result.orderCode, startedAt: Date.now() };
       try {
         localStorage.setItem(ORDER_SESSION_KEY, JSON.stringify({
           email: email.trim(),
           orderCode: result.orderCode,
           amount: result.amount || 0,
           plan,
-          startedAt: Date.now(),
+          startedAt: pollWindow.current.startedAt,
         }));
       } catch { /* polling still works for the current tab */ }
       const paymentWindow = submitSePayCheckout(result.checkoutEndpoint, result.checkoutFields);
@@ -485,6 +519,7 @@ table{width:100%;border-collapse:collapse}th,td{padding:12px 0;border-bottom:1px
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Không thể tạo đơn hàng.');
     } finally {
+      checkoutInFlight.current = false;
       setLoading(false);
     }
   };
@@ -710,21 +745,28 @@ table{width:100%;border-collapse:collapse}th,td{padding:12px 0;border-bottom:1px
                     </div>
                     <div className="text-sm text-neutral-700">{amount.toLocaleString('vi-VN')} ₫</div>
                     <div className="text-xs text-neutral-500">
-                      {checking ? tx('Đang chờ SePay xác nhận thanh toán…', 'Waiting for SePay payment confirmation…') : tx('Đang tự động kiểm tra trạng thái.', 'Payment status is checked automatically.')}
+                      {paymentPaused ? tx('Đã tạm dừng kiểm tra. Tiếp tục kiểm tra đơn hàng.', 'Checking is paused. Resume to continue.') : checking ? tx('Đang chờ SePay xác nhận thanh toán…', 'Waiting for SePay payment confirmation…') : tx('Đang tự động kiểm tra trạng thái.', 'Payment status is checked automatically.')}
                     </div>
                     <button
                       type="button"
-                      disabled={loading || paymentReceived}
+                      disabled={!paymentPaused || loading || checking || !orderCode}
                       onClick={() => {
-                        setPaymentStarted(false);
-                        setOrderCode('');
-                        setAmount(0);
+                        if (!paymentPaused || loading || checking || !orderCode) return;
+                        pollWindow.current = { orderCode, startedAt: Date.now() };
+                        try {
+                          const raw = localStorage.getItem(ORDER_SESSION_KEY);
+                          if (raw) {
+                            const saved = JSON.parse(raw);
+                            if (saved.orderCode === orderCode) localStorage.setItem(ORDER_SESSION_KEY, JSON.stringify({ ...saved, startedAt: pollWindow.current.startedAt }));
+                          }
+                        } catch { /* in-memory window remains valid */ }
+                        setPaymentPaused(false);
                         setMessage(null);
-                        clearOrderSession();
+                        setPollEpoch(epoch => epoch + 1);
                       }}
                       className="w-full h-9 rounded-lg border border-neutral-300 bg-white hover:bg-neutral-100 disabled:opacity-50 text-neutral-800 text-xs font-semibold"
                     >
-                      {tx('Tạo đơn hàng mới / Thanh toán lại', 'Create new order / Pay again')}
+                      {tx('Tiếp tục kiểm tra đơn hàng', 'Resume order check')}
                     </button>
                   </div>
                 )}
