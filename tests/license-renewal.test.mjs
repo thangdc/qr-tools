@@ -194,3 +194,108 @@ test('Only successful non-expired activation with token can replace existing lic
   assert.equal(licenseDaysRemaining('2026-12-19', now), 0);
   assert.equal(licenseDaysRemaining(null, now), null);
 });
+
+
+// Actual order-status handler with controllable CAS interleavings.
+// This is a database contract mock, not a live Postgres or SePay transaction.
+function orderStatusAdmin({ state='pending', expiresAt='2000-01-01T00:00:00Z', concurrent,
+    updateError=false, rereadError=false } = {}) {
+  let row={ order_code:'SAMPLE',email:'mock@example.invalid',status:state,expires_at:expiresAt,
+    metadata:state==='paid'?{licenseKey:'FAKE',licenseExpiresAt:'2099-01-01'}:{} };
+  let reads=0, writes=0, affected=0;
+  const db={
+    get state(){return row?.status}, get reads(){return reads}, get writes(){return writes}, get affected(){return affected},
+    // Mirrors the current complete_qr_tools_order state gate; SQL is not executed here.
+    completePayment(){
+      if(row.status!=='pending') return {error:'ORDER_NOT_PAYABLE'};
+      row={...row,status:'paid',metadata:{licenseKey:'FAKE',licenseExpiresAt:'2099-01-01'}};
+      return {error:null};
+    },
+    from(table){
+      assert.equal(table,'orders');
+      const filters=[];
+      let values=null;
+      const query={
+        select(){return query},
+        eq(key,value){filters.push(r=>r[key]===value); return query},
+        lte(key,value){filters.push(r=>new Date(r[key])<=new Date(value)); return query},
+        update(v){values=v;return query},
+        async maybeSingle(){return execute()},
+        then(resolve,reject){return execute().then(resolve,reject)}
+      };
+      async function execute(){
+        if(values){
+          writes++;
+          if(updateError)return {data:null,error:{message:'private database detail'}};
+          if(concurrent) {
+            if(concurrent==='paid') db.completePayment();
+            else if(concurrent==='cancelled') row={...row,status:'cancelled'};
+            else if(concurrent==='extended') row={...row,expires_at:'2099-01-01'};
+            else if(concurrent==='deleted') row=null;
+          }
+          if(row && filters.every(f=>f(row))) {row={...row,...values};affected++;return {data:{...row},error:null}}
+          return {data:null,error:null};
+        }
+        reads++;
+        if(reads>1 && rereadError) return {data:null,error:{message:'private database detail'}};
+        return {data:row&&filters.every(f=>f(row))?{...row}:null,error:null};
+      }
+      return query;
+    }
+  };
+  return db;
+}
+
+async function fetchMockOrderStatus(admin, {email='mock@example.invalid',orderCode='SAMPLE'}={}) {
+  const entry=handler('order-status', admin, async()=>assert.fail('no external call'));
+  const req=new Request('https://mock.invalid/order-status',{method:'POST',body:JSON.stringify({email,orderCode})});
+  const response=await entry(req);
+  return {http:response.status,body:await response.json()};
+}
+
+test('order status: concurrent payment wins expiry CAS and fresh license is returned', async()=>{
+  const admin=orderStatusAdmin({concurrent:'paid'});
+  const r=await fetchMockOrderStatus(admin);
+  assert.equal(admin.state,'paid'); assert.equal(admin.affected,0);
+  assert.equal(r.http,200); assert.equal(r.body.status,'paid'); assert.equal(r.body.licenseKey,'FAKE');
+  assert.equal(r.body.expiresAt,'2099-01-01'); assert.equal(admin.reads,2);
+});
+test('order status: expiry CAS wins and existing payment state gate rejects subsequent payment', async()=>{
+  const admin=orderStatusAdmin();
+  const r=await fetchMockOrderStatus(admin);
+  assert.equal(admin.state,'expired'); assert.equal(admin.affected,1);
+  assert.equal(r.body.status,'expired'); assert.equal(r.body.licenseKey,undefined);
+  assert.equal(admin.completePayment().error,'ORDER_NOT_PAYABLE');
+});
+test('order status: concurrent cancellation is returned from authoritative re-read', async()=>{
+  const admin=orderStatusAdmin({concurrent:'cancelled'});
+  const r=await fetchMockOrderStatus(admin);
+  assert.equal(admin.affected,0); assert.equal(r.body.status,'cancelled'); assert.equal(r.body.licenseKey,undefined);
+});
+test('order status: concurrent extension is not expired using a stale deadline', async()=>{
+  const admin=orderStatusAdmin({concurrent:'extended'});
+  const r=await fetchMockOrderStatus(admin);
+  assert.equal(admin.state,'pending'); assert.equal(admin.affected,0); assert.equal(r.body.status,'pending');
+});
+test('order status: failed expiry update never fabricates a terminal status', async()=>{
+  const admin=orderStatusAdmin({updateError:true});
+  const r=await fetchMockOrderStatus(admin);
+  assert.equal(r.http,500); assert.equal(r.body.success,false); assert.equal(r.body.status,undefined);
+  assert.equal(admin.state,'pending'); assert.ok(!JSON.stringify(r.body).includes('private database detail'));
+});
+test('order status: failed or missing authoritative re-read fails closed', async()=>{
+  const bad=await fetchMockOrderStatus(orderStatusAdmin({concurrent:'paid',rereadError:true}));
+  assert.equal(bad.http,500); assert.equal(bad.body.status,undefined);
+  assert.ok(!JSON.stringify(bad.body).includes('private database detail'));
+  const gone=await fetchMockOrderStatus(orderStatusAdmin({concurrent:'deleted'}));
+  assert.equal(gone.http,404); assert.equal(gone.body.status,undefined);
+});
+test('order status: existing paid and unexpired pending paths remain unchanged', async()=>{
+  const paid=orderStatusAdmin({state:'paid'}), pending=orderStatusAdmin({expiresAt:'2099-01-01'});
+  const a=await fetchMockOrderStatus(paid,{email:' MOCK@example.invalid ',orderCode:' sample '});
+  const b=await fetchMockOrderStatus(pending);
+  assert.equal(a.body.status,'paid'); assert.equal(a.body.licenseKey,'FAKE'); assert.equal(paid.writes,0);
+  assert.equal(b.body.status,'pending'); assert.equal(b.body.licenseKey,undefined); assert.equal(pending.writes,0);
+  const wrong=await fetchMockOrderStatus(orderStatusAdmin(),{email:'wrong@example.invalid'});
+  assert.equal(wrong.http,404); assert.equal(wrong.body.licenseKey,undefined);
+});

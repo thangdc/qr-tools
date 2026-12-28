@@ -7,6 +7,7 @@ on:
       - "src/components/ProModal.tsx"
       - "src/services/checkoutConfirmation.ts"
       - "supabase/functions/_shared/dispatch-license-email.ts"
+      - "supabase/functions/order-status/**"
       - "supabase/functions/send-license-email/**"
       - "supabase/functions/sepay-ipn/**"
       - "supabase/functions/sepay-webhook/**"
