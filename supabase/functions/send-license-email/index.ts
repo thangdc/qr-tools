@@ -38,15 +38,27 @@ Deno.serve(withSupabase({ auth: ["secret"] }, async (req, ctx) => {
   if (order.status !== "paid") return json({ success: false, message: "Order is not paid." }, 409);
   if (order.license_email_sent_at && order.license_email_id) return json({ success: true, alreadySent: true, emailId: order.license_email_id });
 
+  const fail = async (code: string, message: string, status: number) => {
+    try {
+      const { error: trackingError } = await ctx.supabaseAdmin.from("orders").update({
+        license_email_error: code, updated_at: new Date().toISOString(),
+      }).eq("id", order.id).is("license_email_sent_at", null);
+      if (trackingError) console.error("License email failure tracking failed.");
+    } catch {
+      console.error("License email failure tracking failed.");
+    }
+    return json({ success: false, message }, status);
+  };
+
   const metadata = order.metadata && typeof order.metadata === "object" ? order.metadata as Record<string, unknown> : {};
   const licenseKey = String(metadata.licenseKey ?? "").trim();
   const expiresAt = String(metadata.licenseExpiresAt ?? "").trim();
   const invoiceNumber = String(metadata.invoiceNumber ?? "").trim();
-  if (!licenseKey || !expiresAt) return json({ success: false, message: "Paid order is missing license data." }, 409);
-  if (!order.email) return json({ success: false, message: "Order email is missing." }, 409);
+  if (!licenseKey || !expiresAt) return fail("EMAIL_MISSING_LICENSE_DATA", "Paid order is missing license data.", 409);
+  if (!order.email) return fail("EMAIL_MISSING_RECIPIENT", "Order email is missing.", 409);
 
   const apiKey = Deno.env.get("RESEND_API_KEY") || "";
-  if (!apiKey) return json({ success: false, message: "Email service is not configured." }, 500);
+  if (!apiKey) return fail("EMAIL_PROVIDER_CONFIG", "Email service is not configured.", 500);
   const from = Deno.env.get("RESEND_FROM_EMAIL") || DEFAULT_FROM;
   const subject = "QR Tools Pro – License Key & xác nhận thanh toán";
   const html = `<h1>Thanh toán QR Tools Pro thành công</h1><p>License Key: <strong>${escapeHtml(licenseKey)}</strong></p><p>Gói: ${escapeHtml(plan(order.plan))}</p><p>Hiệu lực đến: ${escapeHtml(date(expiresAt))}</p><p>Mã đơn hàng: ${escapeHtml(order.order_code)}</p><p>Mã hóa đơn: ${escapeHtml(invoiceNumber)}</p><p>Số tiền: ${escapeHtml(money(order.amount))}</p><p>Mã giao dịch: ${escapeHtml(order.payment_reference || "")}</p><p><a href="${APP_URL}">Mở QR Tools</a></p>`;
@@ -57,16 +69,21 @@ Deno.serve(withSupabase({ auth: ["secret"] }, async (req, ctx) => {
       method: "POST",
       headers: { "Authorization": "Bearer " + apiKey, "Content-Type": "application/json", "Idempotency-Key": "license-delivery/" + order.id },
       body: JSON.stringify({ from, to: [order.email], subject, html, text }),
+      signal: AbortSignal.timeout(8000),
     });
     const result = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(`Resend ${response.status}: ${JSON.stringify(result)}`);
-    const emailId = String(result.id ?? "");
-    await ctx.supabaseAdmin.from("orders").update({ license_email_sent_at: new Date().toISOString(), license_email_id: emailId || null, license_email_error: null, updated_at: new Date().toISOString() }).eq("id", order.id);
+    if (!response.ok) return fail("EMAIL_PROVIDER_HTTP_" + response.status, "Email delivery failed.", 502);
+    const emailId = typeof result.id === "string" ? result.id.trim() : "";
+    if (!emailId) return fail("EMAIL_PROVIDER_MISSING_ID", "Email provider did not acknowledge delivery.", 502);
+    const { error: trackingError } = await ctx.supabaseAdmin.from("orders").update({
+      license_email_sent_at: new Date().toISOString(), license_email_id: emailId,
+      license_email_error: null, updated_at: new Date().toISOString(),
+    }).eq("id", order.id);
+    if (trackingError) {
+      return fail("EMAIL_ACK_TRACKING_FAILED", "Email acknowledgment could not be recorded.", 503);
+    }
     return json({ success: true, alreadySent: false, emailId });
-  } catch (sendError) {
-    const message = sendError instanceof Error ? sendError.message : String(sendError);
-    await ctx.supabaseAdmin.from("orders").update({ license_email_error: message.slice(0, 1000), updated_at: new Date().toISOString() }).eq("id", order.id);
-    console.error("License email failed:", message);
-    return json({ success: false, message: "Email delivery failed." }, 502);
+  } catch {
+    return fail("EMAIL_PROVIDER_TRANSPORT", "Email delivery failed.", 502);
   }
 }));

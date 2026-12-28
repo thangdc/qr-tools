@@ -30,7 +30,7 @@ Deno.serve(
       return json({ success: false, message: "Email và mã đơn hàng là bắt buộc." }, 400);
     }
 
-    const { data: order, error } = await ctx.supabaseAdmin
+    let { data: order, error } = await ctx.supabaseAdmin
       .from("orders")
       .select("order_code,email,status,expires_at,metadata")
       .eq("order_code", orderCode)
@@ -46,20 +46,53 @@ Deno.serve(
       return json({ success: false, message: "Không tìm thấy đơn hàng." }, 404);
     }
 
-    let status = order.status as "pending" | "paid" | "cancelled" | "expired";
-
+    const now = new Date().toISOString();
     if (
-      status === "pending" &&
+      order.status === "pending" &&
       order.expires_at &&
-      new Date(order.expires_at).getTime() <= Date.now()
+      new Date(order.expires_at).getTime() <= Date.parse(now)
     ) {
-      status = "expired";
-      await ctx.supabaseAdmin
+      // Return only the row actually changed by the conditional expiry update.
+      // A concurrent payment can win the row lock and make the update a no-op.
+      const { data: expiredOrder, error: expiryError } = await ctx.supabaseAdmin
         .from("orders")
-        .update({ status: "expired", updated_at: new Date().toISOString() })
+        .update({ status: "expired", updated_at: now })
         .eq("order_code", orderCode)
-        .eq("status", "pending");
+        .eq("email", email)
+        .eq("status", "pending")
+        .lte("expires_at", now)
+        .select("order_code,email,status,expires_at,metadata")
+        .maybeSingle();
+
+      if (expiryError) {
+        console.error("Order expiry update failed:", expiryError);
+        return json({ success: false, message: "Không thể kiểm tra đơn hàng." }, 500);
+      }
+
+      if (expiredOrder) {
+        order = expiredOrder;
+      } else {
+        // No row changed: use the current authoritative status and metadata,
+        // including the license if payment won. Never fabricate "expired".
+        const { data: currentOrder, error: refreshError } = await ctx.supabaseAdmin
+          .from("orders")
+          .select("order_code,email,status,expires_at,metadata")
+          .eq("order_code", orderCode)
+          .eq("email", email)
+          .maybeSingle();
+
+        if (refreshError) {
+          console.error("Order refresh failed:", refreshError);
+          return json({ success: false, message: "Không thể kiểm tra đơn hàng." }, 500);
+        }
+        if (!currentOrder) {
+          return json({ success: false, message: "Không tìm thấy đơn hàng." }, 404);
+        }
+        order = currentOrder;
+      }
     }
+
+    const status = order.status as "pending" | "paid" | "cancelled" | "expired";
 
     const metadata =
       order.metadata && typeof order.metadata === "object"

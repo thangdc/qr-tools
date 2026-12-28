@@ -1,5 +1,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { withSupabase } from "npm:@supabase/server@^1";
+import { dispatchLicenseEmail } from "../_shared/dispatch-license-email.ts";
+import { completeVerifiedQrPayment } from "../_shared/verified-qr-payment.ts";
 
 function json(data: Record<string, unknown>, status = 200) {
   return Response.json(data, { status, headers: { "Content-Type": "application/json" } });
@@ -21,27 +23,7 @@ async function verifySignature(body: string, signature: string, timestamp: strin
   return timingSafeEqual(new TextEncoder().encode(expected), new TextEncoder().encode(signature));
 }
 
-async function sendLicenseEmail(orderCode: string) {
-  const url = (Deno.env.get("SUPABASE_URL") || "") + "/functions/v1/send-license-email";
-  const keys = JSON.parse(Deno.env.get("SUPABASE_SECRET_KEYS") || "{}");
-  const key = keys.default || "";
-  if (!key) {
-    console.error("Supabase secret key unavailable for email dispatch.");
-    return;
-  }
-  try {
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { apikey: key, "Content-Type": "application/json" },
-      body: JSON.stringify({ orderCode }),
-    });
-    if (!response.ok) console.error("License email dispatch failed:", response.status, await response.text());
-  } catch (error) {
-    console.error("License email dispatch error:", error);
-  }
-}
-
-Deno.serve(withSupabase({ auth: [] }, async (req, ctx) => {
+Deno.serve(withSupabase({ auth: "none" }, async (req, ctx) => {
   if (req.method !== "POST") return json({ success: false, message: "Method Not Allowed." }, 405);
 
   const bodyText = await req.text();
@@ -50,12 +32,48 @@ Deno.serve(withSupabase({ auth: [] }, async (req, ctx) => {
   const secret = Deno.env.get("SEPAY_WEBHOOK_SECRET") || "";
   if (!(await verifySignature(bodyText, signature, timestamp, secret))) return json({ success: false, message: "Invalid signature." }, 401);
 
-  const data = JSON.parse(bodyText);
+  let data;
+  try { data = JSON.parse(bodyText); } catch { return json({success:false,message:"Invalid JSON."},400); }
+  if (!data || typeof data !== "object") return json({success:false,message:"Invalid JSON."},400);
   const transactionId = String(data.id ?? "");
   const transferType = String(data.transferType ?? "");
   const amount = Number(data.transferAmount ?? 0);
   const code = String(data.code ?? "").trim().toUpperCase();
   if (!transactionId || transferType !== "in" || !Number.isFinite(amount) || amount <= 0) return json({ success: true });
+
+  const sendLicenseEmail = (orderCode: string) => dispatchLicenseEmail(orderCode, {
+    getEnv: (name) => Deno.env.get(name),
+    request: fetch,
+    recordFailure: async (failure) => {
+      const { error } = await ctx.supabaseAdmin.from("orders").update({
+        license_email_error: failure, updated_at: new Date().toISOString(),
+      }).eq("order_code", orderCode).eq("status", "paid").eq("product_code", "vietsoft-qr")
+        .is("license_email_sent_at", null).is("license_email_error", null);
+      if (error) throw new Error("Email dispatch tracking failed");
+    },
+  });
+
+  // QR Pro events use the atomic verified-payment RPC, before the legacy
+  // receipt-insert path. This also recovers a replay that previously recorded
+  // a transaction without completing its matched order.
+  if (code) {
+    const { data: matched, error: matchError } = await ctx.supabaseAdmin.from("orders")
+      .select("order_code,product_code,status").eq("order_code", code).maybeSingle();
+    if (matchError) return json({success:false,message:"Order lookup failed."},500);
+    if (matched?.product_code === "vietsoft-qr") {
+      if (!Number.isSafeInteger(amount)) return json({success:false,message:"Invalid transfer amount."},400);
+      const result = await completeVerifiedQrPayment(ctx.supabaseAdmin,{
+        orderCode:code, transactionId, amount,
+        currency:typeof data.currency==="string"?data.currency:null,
+        provider:"sepay", method:"sepay",reference:String(data.referenceCode??transactionId),
+        transactionDate:data.transactionDate,noticeTimestamp:timestamp
+      });
+      if (!result) return json({success:false,message:"Order completion failed."},500);
+      if (result.outcome === "review_required") return json({success:true,reviewRequired:true});
+      await sendLicenseEmail(code);
+      return json({success:true,completed:true});
+    }
+  }
 
   const { data: existing } = await ctx.supabaseAdmin.from("payment_transactions").select("id")
     .eq("provider", "sepay").eq("provider_transaction_id", transactionId).maybeSingle();
@@ -76,7 +94,7 @@ Deno.serve(withSupabase({ auth: [] }, async (req, ctx) => {
         }
         return json({ success: true });
       }
-      await sendLicenseEmail(code);
+      if (existingOrder?.product_code === "vietsoft-qr") return json({success:false,message:"Retry matched QR order."},500);
     }
     return json({ success: true });
   }
@@ -103,8 +121,9 @@ Deno.serve(withSupabase({ auth: [] }, async (req, ctx) => {
   const { data: order } = await ctx.supabaseAdmin.from("orders")
     .select("id,order_code,product_code,amount,status").eq("order_code", code).maybeSingle();
 
+  if (order?.product_code === "vietsoft-qr") return json({success:false,message:"Retry matched QR order."},500);
   if (!order || order.status !== "pending") {
-    if (order?.status === "paid") await sendLicenseEmail(code);
+    if (order?.status === "paid" && order.product_code === "vietsoft-qr") await sendLicenseEmail(code);
     return json({ success: true });
   }
 
@@ -122,18 +141,5 @@ Deno.serve(withSupabase({ auth: [] }, async (req, ctx) => {
     return json({ success: true, completed: completed ?? [] });
   }
 
-  const { data: completed, error: completionError } = await ctx.supabaseAdmin.rpc("complete_qr_tools_order", {
-    p_order_code: code,
-    p_transaction_id: transactionId,
-    p_transaction_amount: amount,
-    p_payment_method: "sepay",
-    p_payment_reference: String(data.referenceCode ?? transactionId),
-  });
-  if (completionError) {
-    console.error("Order completion failed:", completionError);
-    return json({ success: false, message: "Order completion failed." }, 500);
-  }
-
-  await sendLicenseEmail(code);
-  return json({ success: true, completed: completed ?? [] });
+  return json({success:true});
 }));

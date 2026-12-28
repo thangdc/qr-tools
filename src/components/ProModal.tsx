@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Check, Copy, KeyRound, Loader2, ExternalLink, Sparkles, X } from 'lucide-react';
 import { useLanguage } from '../i18n';
 import { trackEvent, trackPurchase } from '../utils/analytics';
+import { shouldPollCheckout, isConfirmedActivation, licenseDaysRemaining } from '../services/checkoutConfirmation';
 import {
   activateProLicense,
   createProOrder,
@@ -30,9 +31,19 @@ export const ProModal: React.FC<ProModalProps> = ({ isOpen, onClose, isPro, onTo
   const [orderCode, setOrderCode] = useState('');
   const [amount, setAmount] = useState(0);
   const [paymentStarted, setPaymentStarted] = useState(false);
+  const [paymentReceived, setPaymentReceived] = useState(false);
+  const [paidLicenseKey, setPaidLicenseKey] = useState('');
   const [message, setMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [paymentPaused, setPaymentPaused] = useState(false);
+  const [pollEpoch, setPollEpoch] = useState(0);
+  const pollWindow = useRef<{ orderCode: string; startedAt: number } | null>(null);
+  const checkoutInFlight = useRef(false);
+  const activationRequest = useRef<{ orderCode: string; key: string; promise: ReturnType<typeof activateProLicense> } | null>(null);
+  const trackedOrder = useRef('');
+  const latest = useRef({ onTogglePro, tx });
+  latest.current = { onTogglePro, tx };
   const [expiresAt, setExpiresAt] = useState<string | null>(null);
   const [activePanel, setActivePanel] = useState<'active' | 'checkout' | 'license'>('active');
   const [copied, setCopied] = useState(false);
@@ -45,7 +56,17 @@ export const ProModal: React.FC<ProModalProps> = ({ isOpen, onClose, isPro, onTo
   const ORDER_SESSION_KEY = 'qr_tools_checkout_session';
   const ORDER_POLL_TIMEOUT_MS = 10 * 60 * 1000;
 
+  const readOrderSession = (expectedOrderCode?: string) => {
+    try {
+      const raw = localStorage.getItem(ORDER_SESSION_KEY);
+      if (!raw) return null;
+      const saved = JSON.parse(raw) as { email?: string; orderCode?: string; startedAt?: number; paidConfirmed?: boolean };
+      return expectedOrderCode && saved.orderCode !== expectedOrderCode ? null : saved;
+    } catch { return null; }
+  };
+
   const clearOrderSession = () => {
+    pollWindow.current = null;
     try { localStorage.removeItem(ORDER_SESSION_KEY); } catch { /* ignore storage errors */ }
   };
 
@@ -89,17 +110,22 @@ export const ProModal: React.FC<ProModalProps> = ({ isOpen, onClose, isPro, onTo
         amount?: number;
         plan?: ProPlan;
         startedAt?: number;
+        paidConfirmed?: boolean;
       };
       if (saved.email && saved.orderCode) {
+        if (!saved.startedAt || Date.now() - saved.startedAt >= ORDER_POLL_TIMEOUT_MS) {
+          // A local polling window is not an authoritative order expiry.
+          saved.startedAt = Date.now();
+          try { localStorage.setItem(ORDER_SESSION_KEY, JSON.stringify(saved)); } catch { /* retain the current session */ }
+        }
+        pollWindow.current = { orderCode: saved.orderCode, startedAt: saved.startedAt || Date.now() };
+        setPaymentReceived(!!saved.paidConfirmed);
         setEmail(saved.email);
         setOrderCode(saved.orderCode);
         setAmount(saved.amount || 0);
         if (saved.plan) setPlan(saved.plan);
-        if (saved.startedAt && Date.now() - saved.startedAt > ORDER_POLL_TIMEOUT_MS) {
-          clearOrderSession();
-          return;
-        }
         setPaymentStarted(true);
+        setActivePanel('checkout');
       }
     } catch {
       clearOrderSession();
@@ -107,7 +133,7 @@ export const ProModal: React.FC<ProModalProps> = ({ isOpen, onClose, isPro, onTo
   }, [isOpen, isPro, initialPlan]);
 
   useEffect(() => {
-    if (!isOpen || !isPro) return;
+    if (!isOpen || !isPro || paymentStarted) return;
     let cancelled = false;
 
     const restoreLicenseStatus = async () => {
@@ -144,20 +170,39 @@ export const ProModal: React.FC<ProModalProps> = ({ isOpen, onClose, isPro, onTo
 
     void restoreLicenseStatus();
     return () => { cancelled = true; };
-  }, [isOpen, isPro, onTogglePro, tx]);
+  }, [isOpen, isPro, paymentStarted, onTogglePro, tx]);
 
   useEffect(() => {
-    if (!isOpen || !orderCode || !email || isPro) return;
+    if (!shouldPollCheckout(isOpen, paymentStarted, orderCode, email)) return;
     let cancelled = false;
+    let inFlight = false;
+    setPaymentPaused(false);
+    let paidConfirmed = paymentReceived || !!readOrderSession(orderCode)?.paidConfirmed || activationRequest.current?.orderCode === orderCode;
+    const tx = (vi: string, en: string) => latest.current.tx(vi, en);
+    const onTogglePro = (value: boolean) => latest.current.onTogglePro(value);
+    let pollPaused = false;
+    let settled = false;
+    const showPaused = () => {
+      if (cancelled || settled) return;
+      setPaymentPaused(true);
+      setChecking(false);
+      setLoading(false);
+      setMessage(paidConfirmed
+        ? tx('Đã thanh toán. Tiếp tục kiểm tra để kích hoạt License. Không thanh toán lại.', 'Payment received. Resume checking to activate the license. Do not pay again.')
+        : tx('Tạm dừng kiểm tra. Tiếp tục kiểm tra đơn hàng hiện tại; không thanh toán lại.', 'Payment checking paused. Resume checking the existing order; do not pay again.'));
+    };
 
     const check = async () => {
-      if (cancelled) return;
+      if (cancelled || inFlight || pollPaused || settled) return;
+      inFlight = true;
       setChecking(true);
       try {
         const result = await getOrderStatus(email, orderCode);
         if (cancelled) return;
 
-        if (result.status === 'expired' || result.status === 'cancelled') {
+        paidConfirmed = paidConfirmed || !!readOrderSession(orderCode)?.paidConfirmed;
+        if (!paidConfirmed && result.success && (result.status === 'expired' || result.status === 'cancelled')) {
+          settled = true;
           clearOrderSession();
           setPaymentStarted(false);
           setOrderCode('');
@@ -165,57 +210,88 @@ export const ProModal: React.FC<ProModalProps> = ({ isOpen, onClose, isPro, onTo
           return;
         }
 
-        if (result.status !== 'paid' || !result.licenseKey) return;
+        if (!result.success || result.status !== 'paid') return;
+        paidConfirmed = true;
+        setPaymentReceived(true);
+        try {
+          const raw = localStorage.getItem(ORDER_SESSION_KEY);
+          if (raw) {
+            const saved = JSON.parse(raw);
+            if (saved.orderCode === orderCode) localStorage.setItem(ORDER_SESSION_KEY, JSON.stringify({ ...saved, paidConfirmed: true }));
+          }
+        } catch { /* ignore storage errors */ }
+        if (!result.licenseKey) {
+          setMessage(tx('Đã nhận thanh toán. Đang chờ cấp License, không thanh toán lại.', 'Payment received. Waiting for the license; do not pay again.'));
+          return;
+        }
 
+        setPaidLicenseKey(result.licenseKey);
         setLicenseKey(result.licenseKey);
         setLoading(true);
 
         try {
-          const activation = await activateProLicense(
-            email.trim(),
-            result.licenseKey,
-            getDeviceId(),
-          );
+          // Reuse an in-flight (or confirmed) activation across close/reopen in this modal.
+          const existing = activationRequest.current;
+          const request = existing?.orderCode === orderCode && existing.key === result.licenseKey
+            ? existing
+            : { orderCode, key: result.licenseKey, promise: activateProLicense(email.trim(), result.licenseKey, getDeviceId()) };
+          activationRequest.current = request;
+          let activation;
+          try {
+            activation = await request.promise;
+          } catch (error) {
+            if (activationRequest.current === request) activationRequest.current = null;
+            throw error;
+          }
+          if (!isConfirmedActivation(activation) && activationRequest.current === request) activationRequest.current = null;
 
           if (cancelled) return;
 
-          if (activation.expiresAt) {
-            setExpiresAt(activation.expiresAt);
-            setActiveDevices(activation.activeDevices ?? null);
-            setMaxDevices(activation.maxDevices ?? null);
-            try { localStorage.setItem('qr_tools_pro_expires_at', activation.expiresAt); } catch { /* ignore storage errors */ }
-          }
-          try {
-            localStorage.setItem('qr_tools_license_email', email.trim());
-            localStorage.setItem('qr_tools_license_key', result.licenseKey);
-            if (activation.activationToken) localStorage.setItem('qr_tools_activation_token', activation.activationToken);
-          } catch { /* ignore storage errors */ }
-
-          if (!activation.success) {
+          // Preserve the previous entitlement until the new activation is confirmed.
+          if (!isConfirmedActivation(activation)) {
             setMessage(tx(
-              'Đã nhận thanh toán nhưng chưa kích hoạt được Pro. Bạn có thể bấm Kích hoạt để thử lại.',
-              'Payment received, but Pro activation could not be completed. You can click Activate to retry.',
+              'Đã nhận thanh toán nhưng chưa kích hoạt được Pro mới. Hệ thống sẽ tự thử lại; không cần thanh toán lần nữa.',
+              'Payment received, but the new Pro license could not be activated. We will retry automatically; do not pay again.',
             ));
             return;
           }
 
+          settled = true;
+          let lastTracked = '';
+          try { lastTracked = localStorage.getItem('qr_tools_last_paid_order_code') || ''; } catch { /* ignore storage errors */ }
+          const shouldTrack = trackedOrder.current !== orderCode && lastTracked !== orderCode;
+          trackedOrder.current = orderCode;
+          setExpiresAt(activation.expiresAt!);
+          setActiveDevices(activation.activeDevices ?? null);
+          setMaxDevices(activation.maxDevices ?? null);
+          try {
+            localStorage.setItem('qr_tools_pro_expires_at', activation.expiresAt!);
+            localStorage.setItem('qr_tools_license_email', email.trim());
+            localStorage.setItem('qr_tools_license_key', result.licenseKey);
+            localStorage.setItem('qr_tools_activation_token', activation.activationToken!);
+            localStorage.setItem('qr_tools_last_paid_order_code', orderCode);
+          } catch { /* ignore storage errors */ }
+          setLastPaidOrderCode(orderCode);
           clearOrderSession();
-          trackEvent('pro_payment_confirmed', { plan, amount });
-          if (amount > 0) {
-            trackPurchase({ transactionId: orderCode, value: amount, plan });
+          setPaymentStarted(false);
+          setPaymentReceived(false);
+          setPaidLicenseKey('');
+          setOrderCode('');
+          setAmount(0);
+          if (shouldTrack) {
+            trackEvent('pro_payment_confirmed', { plan, amount });
+            if (amount > 0) trackPurchase({ transactionId: orderCode, value: amount, plan });
+            trackEvent('pro_license_activated', { source: 'payment', plan });
           }
-          trackEvent('pro_license_activated', { source: 'payment', plan });
           onTogglePro(true);
           setActivePanel('active');
           setMessage(tx(
             'Thanh toán thành công. Pro đã được tự động kích hoạt trên thiết bị này.',
             'Payment received. Pro has been activated automatically on this device.',
           ));
-        } catch (error) {
+        } catch {
           if (!cancelled) {
-            setMessage(error instanceof Error
-              ? error.message
-              : tx('Đã nhận thanh toán nhưng kích hoạt Pro thất bại.', 'Payment received, but Pro activation failed.'));
+            setMessage(tx('Đã nhận thanh toán nhưng chưa kích hoạt được Pro mới. Hệ thống sẽ tự thử lại; không cần thanh toán lần nữa.', 'Payment received, but the new Pro license could not be activated. We will retry automatically; do not pay again.'));
           }
         } finally {
           if (!cancelled) setLoading(false);
@@ -223,42 +299,35 @@ export const ProModal: React.FC<ProModalProps> = ({ isOpen, onClose, isPro, onTo
       } catch {
         // Best-effort polling.
       } finally {
-        if (!cancelled) setChecking(false);
+        inFlight = false;
+        if (!cancelled) {
+          setChecking(false);
+          if (pollPaused && !settled) showPaused();
+        }
       }
     };
 
-    const startedAt = (() => {
-      try {
-        const raw = localStorage.getItem(ORDER_SESSION_KEY);
-        return raw ? Number((JSON.parse(raw) as { startedAt?: number }).startedAt || 0) : 0;
-      } catch { return 0; }
-    })();
-    if (startedAt && Date.now() - startedAt > ORDER_POLL_TIMEOUT_MS) {
-      clearOrderSession();
-      setPaymentStarted(false);
-      setOrderCode('');
-      setAmount(0);
-      setChecking(false);
-      return;
-    }
-
+    const startedAt = pollWindow.current?.orderCode === orderCode
+      ? pollWindow.current.startedAt
+      : Number(readOrderSession(orderCode)?.startedAt || Date.now());
+    const elapsed = Math.max(0, Date.now() - startedAt);
+    const remaining = elapsed >= ORDER_POLL_TIMEOUT_MS ? ORDER_POLL_TIMEOUT_MS : Math.max(1000, ORDER_POLL_TIMEOUT_MS - elapsed);
     const timer = window.setInterval(check, 4000);
     const timeout = window.setTimeout(() => {
-      if (cancelled) return;
-      clearOrderSession();
-      setPaymentStarted(false);
-      setOrderCode('');
-      setAmount(0);
-      setChecking(false);
-      setMessage(tx('Đã hết thời gian chờ thanh toán. Nếu bạn đã thanh toán, hãy mở lại hoặc kiểm tra đơn hàng sau.', 'Payment confirmation timed out. If you already paid, reopen the dialog or check the order again later.'));
-    }, Math.max(1000, ORDER_POLL_TIMEOUT_MS - (startedAt ? Date.now() - startedAt : 0)));
+      if (cancelled || settled) return;
+      // Pause new polls, but let an already-started check/activation finish.
+      // The unresolved order remains recoverable on close/reopen.
+      pollPaused = true;
+      window.clearInterval(timer);
+      if (!inFlight) showPaused();
+    }, remaining);
     void check();
     return () => {
       cancelled = true;
       window.clearInterval(timer);
       window.clearTimeout(timeout);
     };
-  }, [email, isOpen, isPro, onTogglePro, orderCode, tx]);
+  }, [email, isOpen, paymentStarted, orderCode, plan, amount, pollEpoch]);
 
   if (!isOpen) return null;
 
@@ -369,9 +438,15 @@ table{width:100%;border-collapse:collapse}th,td{padding:12px 0;border-bottom:1px
   };
 
   const openCheckout = () => {
-    trackEvent('pro_checkout_open', { source: isPro ? 'renew' : 'upgrade' });
+    trackEvent('pro_checkout_open', { source: isPro || licenseKey ? 'renew' : 'upgrade' });
+    if (paymentStarted || orderCode || readOrderSession()?.orderCode) {
+      setActivePanel('checkout');
+      return;
+    }
     setMessage(null);
     setPaymentStarted(false);
+    setPaymentReceived(false);
+    setPaidLicenseKey('');
     setOrderCode('');
     setAmount(0);
     clearOrderSession();
@@ -390,11 +465,17 @@ table{width:100%;border-collapse:collapse}th,td{padding:12px 0;border-bottom:1px
   };
 
   const startCheckout = async () => {
+    if (paymentReceived || paymentStarted || orderCode || loading || checkoutInFlight.current) return;
+    if (readOrderSession()?.orderCode) {
+      setMessage(tx('Đã có đơn hàng. Mở lại để kiểm tra, không thanh toán lại.', 'An order already exists. Reopen to check it; do not pay again.'));
+      return;
+    }
     if (!email.trim()) {
       setMessage(tx('Vui lòng nhập email nhận License.', 'Enter the email for your license.'));
       return;
     }
 
+    checkoutInFlight.current = true;
     setLoading(true);
     setMessage(null);
     try {
@@ -406,13 +487,14 @@ table{width:100%;border-collapse:collapse}th,td{padding:12px 0;border-bottom:1px
       trackEvent('pro_checkout_started', { plan, amount: result.amount || 0 });
       setOrderCode(result.orderCode);
       setAmount(result.amount || 0);
+      pollWindow.current = { orderCode: result.orderCode, startedAt: Date.now() };
       try {
         localStorage.setItem(ORDER_SESSION_KEY, JSON.stringify({
           email: email.trim(),
           orderCode: result.orderCode,
           amount: result.amount || 0,
           plan,
-          startedAt: Date.now(),
+          startedAt: pollWindow.current.startedAt,
         }));
       } catch { /* polling still works for the current tab */ }
       const paymentWindow = submitSePayCheckout(result.checkoutEndpoint, result.checkoutFields);
@@ -437,6 +519,7 @@ table{width:100%;border-collapse:collapse}th,td{padding:12px 0;border-bottom:1px
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Không thể tạo đơn hàng.');
     } finally {
+      checkoutInFlight.current = false;
       setLoading(false);
     }
   };
@@ -453,7 +536,7 @@ table{width:100%;border-collapse:collapse}th,td{padding:12px 0;border-bottom:1px
       const normalizedEmail = email.trim();
       const normalizedLicenseKey = licenseKey.trim();
       const result = await activateProLicense(normalizedEmail, normalizedLicenseKey, getDeviceId());
-      if (!result.success) throw new Error(result.message || 'Kích hoạt thất bại.');
+      if (!isConfirmedActivation(result)) throw new Error(result.message || 'Kích hoạt thất bại.');
       if (result.expiresAt) {
         setExpiresAt(result.expiresAt);
         setActiveDevices(result.activeDevices ?? null);
@@ -465,6 +548,16 @@ table{width:100%;border-collapse:collapse}th,td{padding:12px 0;border-bottom:1px
         localStorage.setItem('qr_tools_license_key', normalizedLicenseKey);
         if (result.activationToken) localStorage.setItem('qr_tools_activation_token', result.activationToken);
       } catch { /* ignore storage errors */ }
+      if (paymentReceived && paidLicenseKey === normalizedLicenseKey) {
+        try { localStorage.setItem('qr_tools_last_paid_order_code', orderCode); } catch { /* ignore storage errors */ }
+        setLastPaidOrderCode(orderCode);
+        if (amount > 0) trackPurchase({ transactionId: orderCode, value: amount, plan });
+        clearOrderSession();
+        setPaymentReceived(false);
+        setPaidLicenseKey('');
+        setOrderCode('');
+        setAmount(0);
+      }
       trackEvent('pro_license_activated');
       onTogglePro(true);
       setActivePanel('active');
@@ -475,6 +568,9 @@ table{width:100%;border-collapse:collapse}th,td{padding:12px 0;border-bottom:1px
       setLoading(false);
     }
   };
+
+  const daysRemaining = licenseDaysRemaining(expiresAt);
+  const isRenewal = isPro || !!licenseKey;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs">
@@ -514,6 +610,11 @@ table{width:100%;border-collapse:collapse}th,td{padding:12px 0;border-bottom:1px
                     : tx('Chưa có thông tin', 'Not available')}
                 </span>
               </div>
+              {daysRemaining !== null && daysRemaining <= 7 && (
+                <p role="status" className="mt-2 text-sm text-amber-800">
+                  {tx('Pro sắp hết hạn. Bạn có thể mua gói mới khi cần tiếp tục sử dụng.', 'Pro expires soon. Purchase a new plan when you need continued access.')}
+                </p>
+              )}
               {licenseKey && (
                 <div className="mt-4 text-left">
                   <label className="text-xs font-semibold text-neutral-700">{tx('License Key', 'License Key')}</label>
@@ -580,17 +681,25 @@ table{width:100%;border-collapse:collapse}th,td{padding:12px 0;border-bottom:1px
                 </button>
               </div>
 
+              {message && <p role="status" className="mt-3 text-sm text-neutral-700">{message}</p>}
             </div>
           </div>
         ) : (
           <div className="p-5 space-y-4">
             {activePanel === 'checkout' && (
               <>
+                {isRenewal && (
+                  <div role="status" className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-900">
+                    <p className="font-semibold">{tx('Gia hạn Pro', 'Renew Pro')}</p>
+                    <p>{tx('Gói mới có thời hạn tính từ ngày thanh toán; thời gian còn lại của gói cũ không được cộng dồn.', 'The new plan starts on the payment date; remaining time on the old plan does not roll over.')}</p>
+                  </div>
+                )}
                 <div className="grid grid-cols-2 gap-2">
                   {([['monthly', '59.000 ₫ / tháng'], ['yearly', '499.000 ₫ / năm']] as const).map(([id, label]) => (
                     <button
                       key={id}
                       type="button"
+                      disabled={paymentStarted || paymentReceived || loading}
                       onClick={() => {
                         setPlan(id);
                         trackEvent('pro_plan_selected', { plan: id });
@@ -611,6 +720,7 @@ table{width:100%;border-collapse:collapse}th,td{padding:12px 0;border-bottom:1px
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     type="email"
+                    disabled={paymentStarted || paymentReceived || loading}
                     placeholder="you@example.com"
                     className="w-full h-10 px-3 text-sm border border-neutral-300 rounded-lg focus:outline-hidden focus:border-blue-600"
                   />
@@ -619,12 +729,12 @@ table{width:100%;border-collapse:collapse}th,td{padding:12px 0;border-bottom:1px
                 {!paymentStarted ? (
                   <button
                     type="button"
-                    disabled={loading}
+                    disabled={loading || paymentReceived}
                     onClick={startCheckout}
                     className="w-full h-10 rounded-lg bg-neutral-900 hover:bg-neutral-800 disabled:opacity-50 text-white text-sm font-semibold flex items-center justify-center gap-2"
                   >
                     {loading && <Loader2 className="w-4 h-4 animate-spin" />}
-                    {tx('Thanh toán qua SePay', 'Pay with SePay')}
+                    {isRenewal ? tx('Gia hạn qua SePay', 'Renew with SePay') : tx('Thanh toán qua SePay', 'Pay with SePay')}
                     <ExternalLink className="w-4 h-4" />
                   </button>
                 ) : (
@@ -635,22 +745,28 @@ table{width:100%;border-collapse:collapse}th,td{padding:12px 0;border-bottom:1px
                     </div>
                     <div className="text-sm text-neutral-700">{amount.toLocaleString('vi-VN')} ₫</div>
                     <div className="text-xs text-neutral-500">
-                      {checking ? tx('Đang chờ SePay xác nhận thanh toán…', 'Waiting for SePay payment confirmation…') : tx('Đang tự động kiểm tra trạng thái.', 'Payment status is checked automatically.')}
+                      {paymentPaused ? tx('Đã tạm dừng kiểm tra. Tiếp tục kiểm tra đơn hàng.', 'Checking is paused. Resume to continue.') : checking ? tx('Đang chờ SePay xác nhận thanh toán…', 'Waiting for SePay payment confirmation…') : tx('Đang tự động kiểm tra trạng thái.', 'Payment status is checked automatically.')}
                     </div>
                     <button
                       type="button"
-                      disabled={loading}
+                      disabled={!paymentPaused || loading || checking || !orderCode}
                       onClick={() => {
-                        setPaymentStarted(false);
-                        setOrderCode('');
-                        setAmount(0);
-                        setLicenseKey('');
+                        if (!paymentPaused || loading || checking || !orderCode) return;
+                        pollWindow.current = { orderCode, startedAt: Date.now() };
+                        try {
+                          const raw = localStorage.getItem(ORDER_SESSION_KEY);
+                          if (raw) {
+                            const saved = JSON.parse(raw);
+                            if (saved.orderCode === orderCode) localStorage.setItem(ORDER_SESSION_KEY, JSON.stringify({ ...saved, startedAt: pollWindow.current.startedAt }));
+                          }
+                        } catch { /* in-memory window remains valid */ }
+                        setPaymentPaused(false);
                         setMessage(null);
-                        clearOrderSession();
+                        setPollEpoch(epoch => epoch + 1);
                       }}
                       className="w-full h-9 rounded-lg border border-neutral-300 bg-white hover:bg-neutral-100 disabled:opacity-50 text-neutral-800 text-xs font-semibold"
                     >
-                      {tx('Tạo đơn hàng mới / Thanh toán lại', 'Create new order / Pay again')}
+                      {tx('Tiếp tục kiểm tra đơn hàng', 'Resume order check')}
                     </button>
                   </div>
                 )}
@@ -664,7 +780,7 @@ table{width:100%;border-collapse:collapse}th,td{padding:12px 0;border-bottom:1px
                   {tx('Kích hoạt License', 'Activate license')}
                 </label>
                 {isPro && (
-                  <button type="button" onClick={() => setActivePanel('active')} className="text-xs text-neutral-500 hover:text-neutral-900">
+                  <button type="button" disabled={paymentStarted || paymentReceived} onClick={() => setActivePanel('active')} className="text-xs text-neutral-500 hover:text-neutral-900">
                     {tx('Quay lại', 'Back')}
                   </button>
                 )}
@@ -674,12 +790,13 @@ table{width:100%;border-collapse:collapse}th,td{padding:12px 0;border-bottom:1px
                   value={licenseKey}
                   onChange={(e) => setLicenseKey(e.target.value)}
                   placeholder="License Key"
+                  disabled={paymentStarted || paymentReceived}
                   className="flex-1 h-9 px-3 text-xs bg-white border border-neutral-300 rounded-md font-mono focus:outline-hidden focus:border-blue-600"
                 />
                 <button
                   type="button"
                   onClick={activate}
-                  disabled={loading}
+                  disabled={loading || paymentStarted || (paymentReceived && !paidLicenseKey)}
                   className="px-3.5 h-9 bg-neutral-900 hover:bg-neutral-800 disabled:opacity-50 text-white rounded-md text-xs font-medium flex items-center gap-1.5"
                 >
                   {loading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
