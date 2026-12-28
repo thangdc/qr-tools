@@ -47,7 +47,12 @@ function handler(slug, admin, fetchMock, overrides = {}) {
   const source = stripTypeScriptTypes(input.replace(/^import .*;$/gm, ''), { mode: 'transform' });
   const Deno = { serve: (f) => entry = f, env: { get: (key) => ({ ...env, ...overrides })[key] } };
   new Function('Deno', 'withSupabase', 'createClient', 'fetch', 'dispatchLicenseEmail', 'completeVerifiedQrPayment', 'console', source)(
-    Deno, (_opts, fn) => req => fn(req, { supabaseAdmin: admin }), () => admin, fetchMock,
+    Deno, (opts, fn) => req => {
+      // External BankHub does not send Supabase credentials. Model the
+      // documented v1 wrapper contract; the handler still verifies HMAC.
+      if (slug === 'sepay-webhook' && opts.auth !== 'none') return json({code:'MISSING_CREDENTIALS'},401);
+      return fn(req, { supabaseAdmin: admin });
+    }, () => admin, fetchMock,
     dispatchLicenseEmail, completeVerifiedQrPayment, { error: () => {} },
   );
   return entry;
@@ -346,4 +351,16 @@ test('Unrecognized RPC outcome fails closed rather than ack or send mail',async(
   const admin=adminFor(fakeOrder(),{outcome:'unknown'});
   const response=await handler('sepay-ipn',admin,async()=>assert.fail('no mail'))(ipnReq());
   assert.equal(response.status,500);
+});
+
+test('BankHub reaches method and HMAC guard without Supabase credentials', async()=>{
+  const admin=adminFor(fakeOrder());
+  const hook=handler('sepay-webhook',admin,async()=>assert.fail('no email'));
+  const get=await hook(new Request('https://mock.invalid/webhook'));
+  assert.equal(get.status,405);
+  const rejected=await hook(new Request('https://mock.invalid/webhook',{method:'POST',body:'{}'}));
+  assert.equal(rejected.status,401);
+  assert.equal((await rejected.json()).message,'Invalid signature.');
+  assert.equal(admin.rpcs.length,0);
+  assert.equal(admin.updates.length,0);
 });

@@ -23,7 +23,7 @@ async function verifySignature(body: string, signature: string, timestamp: strin
   return timingSafeEqual(new TextEncoder().encode(expected), new TextEncoder().encode(signature));
 }
 
-Deno.serve(withSupabase({ auth: [] }, async (req, ctx) => {
+Deno.serve(withSupabase({ auth: "none" }, async (req, ctx) => {
   if (req.method !== "POST") return json({ success: false, message: "Method Not Allowed." }, 405);
 
   const bodyText = await req.text();
