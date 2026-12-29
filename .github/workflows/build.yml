@@ -34,6 +34,9 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
+      - name: Offline analytics bootstrap regression
+        run: node --test tests/analytics-gtm.test.mjs
+
       - name: Typecheck and build
         env:
           VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY || secrets.SUPABASE_PUBLISHABLE_KEY }}
