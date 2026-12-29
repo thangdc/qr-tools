@@ -71,7 +71,15 @@ export const QrTypeSelector: React.FC<QrTypeSelectorProps> = ({
         ref={containerRef}
         role="tablist"
         aria-label={t('qrTypeSelection')}
-        className="flex items-center gap-1 p-1 bg-neutral-100/90 rounded-xl overflow-x-auto scrollbar-none border border-neutral-200/60"
+        onKeyDown={(event) => {
+          const tabs = Array.from(containerRef.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]') ?? []);
+          const current = QR_TYPES.findIndex((item) => item.id === selectedType);
+          const step = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 0;
+          const next = event.key === 'Home' ? 0 : event.key === 'End' ? QR_TYPES.length - 1 : step ? (current + step + QR_TYPES.length) % QR_TYPES.length : -1;
+          if (next < 0) return;
+          event.preventDefault(); onSelectType(QR_TYPES[next].id); tabs[next]?.focus();
+        }}
+        className="grid grid-cols-5 gap-1 p-1 bg-white rounded-2xl border border-slate-200 shadow-sm lg:flex lg:flex-wrap"
       >
         {QR_TYPES.map((t) => {
           const isSelected = selectedType === t.id;
@@ -84,30 +92,30 @@ export const QrTypeSelector: React.FC<QrTypeSelectorProps> = ({
               aria-selected={isSelected}
               tabIndex={isSelected ? 0 : -1}
               onClick={() => onSelectType(t.id)}
-              className={`group relative flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium whitespace-nowrap rounded-lg transition-all duration-150 cursor-pointer focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-neutral-900 ${
+              className={`group relative min-w-0 min-h-12 flex flex-col lg:flex-row items-center justify-center gap-0.5 lg:gap-1.5 px-0.5 lg:px-3 py-1 text-[11px] lg:text-sm font-semibold rounded-xl transition-colors duration-150 cursor-pointer focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-600 ${
                 isSelected
-                  ? 'bg-white text-neutral-900 shadow-xs font-semibold'
-                  : 'text-neutral-500 hover:text-neutral-800 hover:bg-neutral-200/50'
+                  ? 'bg-blue-50 text-blue-800 ring-1 ring-inset ring-blue-200'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
               }`}
             >
               <Icon
-                className={`w-3.5 h-3.5 shrink-0 transition-colors ${
+                className={`w-[18px] h-[18px] shrink-0 transition-colors ${
                   isSelected
                     ? t.id === 'payment'
                       ? 'text-emerald-600'
-                      : 'text-neutral-900'
+                      : 'text-blue-700'
                     : 'text-neutral-400 group-hover:text-neutral-600'
                 }`}
               />
-              <span>{labels[t.id].label}</span>
+              <span className="max-w-full text-center leading-tight break-words lg:whitespace-nowrap">{labels[t.id].label}</span>
 
               {t.id === 'payment' && (
-                <span className="text-[9px] font-mono font-semibold px-1 rounded bg-emerald-50 text-emerald-700 border border-emerald-200/60">
+                <span className="hidden lg:inline text-[9px] font-mono font-semibold px-1 rounded bg-emerald-50 text-emerald-700 border border-emerald-200/60">
                   VN
                 </span>
               )}
 
-              <span className="hidden sm:inline text-[9px] font-mono text-neutral-400 opacity-0 group-hover:opacity-100 transition-opacity ml-0.5">
+              <span className="hidden lg:inline text-[9px] font-mono text-neutral-400 opacity-0 group-hover:opacity-100 transition-opacity ml-0.5">
                 {t.shortcut}
               </span>
             </button>

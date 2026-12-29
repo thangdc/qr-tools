@@ -183,7 +183,7 @@ function getDeepLinkConfig(): { view: 'generator' | 'scanner' | 'history' | 'wor
 }
 
 export default function App() {
-  const { t } = useLanguage();
+  const { t, tx } = useLanguage();
 
   const deepLink = useMemo(getDeepLinkConfig, []);
   useEffect(() => {
@@ -726,7 +726,7 @@ export default function App() {
   }, [currentPayload, activeTemplate, selectedType, summary, extraTemplateInfo, outputSettings.imageSize]);
 
   return (
-    <div className="min-h-screen bg-[#fafafa] flex flex-col selection:bg-neutral-900 selection:text-white font-sans text-neutral-900">
+    <div className="min-h-screen bg-[#f5f7fb] flex flex-col selection:bg-blue-700 selection:text-white font-sans text-slate-900">
       {/* 3-Zone Top Bar Contract */}
       <div className="flex min-h-screen flex-col print:hidden">
         <Header
@@ -741,7 +741,7 @@ export default function App() {
       />
 
         {/* Main Content Workspace Area */}
-        <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8">
+        <main className="flex-1 min-w-0 max-w-6xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-8">
         {/* Workflow Hub */}
         {activeView === 'workflows' && (
           <WorkflowHub
@@ -868,15 +868,15 @@ export default function App() {
 
         {/* Generator View */}
         {activeView === 'generator' && (
-          <div className="space-y-6">
-            {/* Generator Heading - Studio style */}
+          <div className="space-y-3 sm:space-y-5">
+            {/* Generator heading */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-neutral-900">
+                <h1 className="text-xl sm:text-3xl font-bold tracking-tight text-slate-900">
                   {t('qrGenerator')}
                 </h1>
-                <p className="text-xs sm:text-sm text-neutral-500 mt-0.5">
-                  {t('generatorDescription')}
+                <p className="text-sm text-slate-600 mt-1">
+                  {tx('Chọn loại mã, nhập nội dung và tải QR của bạn.', 'Choose a type, enter content and download your QR.')}
                 </p>
               </div>
 
@@ -884,7 +884,7 @@ export default function App() {
             </div>
 
             {/* Horizontal Type Selector */}
-            <div className="pt-0.5">
+            <div className="min-w-0">
               <QrTypeSelector
                 selectedType={selectedType}
                 onSelectType={setSelectedType}
@@ -892,11 +892,11 @@ export default function App() {
             </div>
 
             {/* Two-Column Studio Workspace */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start pt-1">
+            <div className="grid grid-cols-1 lg:grid-cols-12 lg:grid-rows-[auto_1fr] gap-3 sm:gap-4 items-start">
               {/* Left Column: Input / Configuration (7 cols on desktop) */}
-              <div className="lg:col-span-7 bg-white border border-neutral-200/80 rounded-2xl p-6 sm:p-7 shadow-xs">
+              <div className="min-w-0 lg:col-span-7 lg:col-start-1 lg:row-start-1 bg-white border border-slate-200 rounded-2xl p-3 sm:p-5 shadow-sm">
                 {/* Active Type Form */}
-                <div className="min-h-[220px]">
+                <div className="min-w-0">
                   {selectedType === 'url' && (
                     <UrlForm
                       data={formData.url}
@@ -959,18 +959,10 @@ export default function App() {
                   )}
                 </div>
 
-                {/* Progressive Disclosure: Customization Accordion */}
-                <CustomizePanel
-                  design={activeTemplate.design}
-                  onChange={handleUpdateDesign}
-                  isPaymentType={selectedType === 'payment'}
-                  isPro={isPro}
-                  onOpenPro={openProModal}
-                />
               </div>
 
               {/* Right Column: QR Preview (5 cols on desktop, sticky on large screens) */}
-              <div className="lg:col-span-5 lg:sticky lg:top-20">
+              <div className="min-w-0 lg:col-span-5 lg:col-start-8 lg:row-start-1 lg:row-span-2 lg:sticky lg:top-20 self-start">
                 <QRPreview
                   payload={currentPayload}
                   type={selectedType}
@@ -992,6 +984,17 @@ export default function App() {
                   onOpenPro={openProModal}
                   onOpenMetricHandoff={handleOpenMetricHandoff}
                    outputSettings={outputSettings}
+                />
+              </div>
+              {/* Keep essential QR output before advanced styling on phones. */}
+              <div className="min-w-0 lg:col-span-7 lg:col-start-1 lg:row-start-2 bg-white border border-slate-200 rounded-2xl p-3 sm:p-5 shadow-sm">
+                <CustomizePanel
+                  design={activeTemplate.design}
+                  onChange={handleUpdateDesign}
+                  isPaymentType={selectedType === 'payment'}
+                  isPro={isPro}
+                  onOpenPro={openProModal}
+                  standalone
                 />
               </div>
             </div>
@@ -1031,7 +1034,7 @@ export default function App() {
             <span>·</span>
             <span>{t('brandTagline')}</span>
           </div>
-          <div className="flex items-center justify-start sm:justify-end gap-x-3 overflow-x-auto max-w-full whitespace-nowrap text-neutral-500">
+          <div className="flex flex-wrap items-center justify-start sm:justify-end gap-x-3 gap-y-2 max-w-full text-neutral-600">
             <a href="/terms.html" className="hover:text-neutral-900 transition-colors">Điều khoản</a>
             <span>·</span>
             <a href="/privacy.html" className="hover:text-neutral-900 transition-colors">Bảo mật</a>

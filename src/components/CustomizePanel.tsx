@@ -24,6 +24,7 @@ interface CustomizePanelProps {
   design: QRDesignOptions;
   onChange: (design: QRDesignOptions) => void;
   isPaymentType?: boolean;
+  standalone?: boolean;
   isPro: boolean;
   onOpenPro: (source?: string) => void;
 }
@@ -51,6 +52,7 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
   design,
   onChange,
   isPaymentType,
+  standalone = false,
   isPro,
   onOpenPro,
 }) => {
@@ -94,11 +96,12 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
     design.margin !== 2;
 
   return (
-    <div className="border-t border-neutral-100 pt-4 mt-6">
+    <div className={standalone ? 'min-w-0' : 'border-t border-neutral-100 pt-4 mt-6'}>
       <button
         type="button"
         onClick={() => setIsOpen(!isOpen)}
-        className="w-full flex items-center justify-between py-2 text-xs font-semibold text-neutral-800 uppercase tracking-wider hover:text-neutral-900 transition-colors cursor-pointer group"
+        aria-expanded={isOpen}
+        className="w-full min-h-11 flex items-center justify-between py-2 text-sm font-semibold text-slate-800 hover:text-blue-700 transition-colors cursor-pointer group"
       >
         <span className="flex items-center gap-2">
           <SlidersHorizontal className="w-3.5 h-3.5 text-neutral-400 group-hover:text-neutral-700 transition-colors" />
