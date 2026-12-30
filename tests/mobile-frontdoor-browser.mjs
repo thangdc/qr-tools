@@ -51,6 +51,8 @@ try{
   check(snap.scrollWidth<=w, w+' no horizontal document overflow');
   check(snap.tabs.length===10&&snap.tabs.every(t=>t.rect.x>=0&&t.rect.right<=w&&t.rect.h>=44),w+' all 10 QR types visible with touch targets');
   check(!!snap.download&&snap.download.y+snap.download.h<=h,w+' visible download on first screen');
+  const bounds=await ev(`(()=>{const canvas=document.querySelector('canvas'),button=document.querySelector('[data-testid=qr-fullscreen],button[title="Full-screen inspect"]');if(!canvas||!button)return null;const a=canvas.getBoundingClientRect(),b=button.getBoundingClientRect();return {canvas:{x:a.x,y:a.y,w:a.width,h:a.height},button:{x:b.x,y:b.y,w:b.width,h:b.height},overlap:a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a.bottom>b.top}})()`);
+  check(!!bounds&&bounds.canvas.w>0&&bounds.button.w>0&&!bounds.overlap,w+' fullscreen control does not overlap visible QR canvas');
   if(w===390){
     // Exercise each tab separately across React render tasks.
     for(let n=0;n<10;n++){await ev(`document.querySelectorAll('[role=tab]')[${n}].click()`);await waitFor(`document.querySelectorAll('[role=tab]')[${n}].getAttribute('aria-selected')==='true'`);}
@@ -58,6 +60,26 @@ try{
     await ev("document.querySelectorAll('[role=tab]')[0].click()");await waitFor("!!document.querySelector('#url-input')");
     await ev(`(()=>{const e=document.querySelector('#url-input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,'https://example.invalid/qr-ui-qa');e.dispatchEvent(new Event('input',{bubbles:true}));return true})()`);
     await waitFor("document.querySelector('#url-input').value==='https://example.invalid/qr-ui-qa'");
+    await sleep(600);
+    // Capture the visible browser pixels, not canvas.toDataURL or exported PNG.
+    await ev("document.querySelector('canvas').scrollIntoView({block:'center'})");await sleep(200);
+    const clip=await ev(`(()=>{const r=document.querySelector('canvas').getBoundingClientRect();const x=Math.floor(r.left+scrollX),y=Math.floor(r.top+scrollY);return {x,y,width:Math.ceil(r.right+scrollX)-x,height:Math.ceil(r.bottom+scrollY)-y,scale:1}})()`);
+    const renderedQr=await send('Page.captureScreenshot',{format:'png',fromSurface:true,captureBeyondViewport:true,clip});
+    const renderedPng=join(out,label+'-qr-screen.png');writeFileSync(renderedPng,Buffer.from(renderedQr.data,'base64'));
+    await ev("document.querySelector('[data-testid=qr-fullscreen],button[title=\"Full-screen inspect\"]').click()");
+    await waitFor("!!document.querySelector('img[alt=\"Enlarged QR preview\"]')");
+    check(true,'fullscreen control opens QR inspection');
+    await ev("document.querySelector('img[alt=\"Enlarged QR preview\"]').click()");
+    await waitFor("!document.querySelector('img[alt=\"Enlarged QR preview\"]')");
+    check(true,'fullscreen inspection closes');
+    await ev("document.querySelector('[data-testid=mobile-nav-scanner]').click()");
+    await waitFor("!!document.querySelector('input[type=file]')");
+    await send('DOM.enable');const screenDoc=await send('DOM.getDocument');const screenField=await send('DOM.querySelector',{nodeId:screenDoc.root.nodeId,selector:'input[type=file]'});
+    await send('DOM.setFileInputFiles',{nodeId:screenField.nodeId,files:[renderedPng]});
+    await waitFor("document.body.innerText.includes('https://example.invalid/qr-ui-qa')");
+    check(true,'visible QR screenshot decoded correctly by actual ScannerView upload');
+    await ev(`[...document.querySelectorAll('button')].find(e=>e.textContent.includes('Đưa vào trình tạo')).click()`);
+    await waitFor("document.querySelector('#url-input')?.value==='https://example.invalid/qr-ui-qa'");
     await sleep(600);
     await ev(`(()=>{window.__qrDownloads=[];const old=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){if(this.download){window.__qrDownloads.push({name:this.download,href:this.href});return}return old.call(this)};document.querySelector('[data-testid=mobile-download-png]').click();return true})()`);
     await waitFor("window.__qrDownloads.length===1");

@@ -400,6 +400,19 @@ export const QRPreview: React.FC<QRPreviewProps> = ({
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
         <button type="button" data-testid="mobile-download-png" disabled={isEmpty} onClick={() => handleDownloadPNG()} className="lg:hidden min-h-11 rounded-lg bg-blue-700 hover:bg-blue-800 disabled:opacity-40 text-white text-xs font-semibold px-2.5 flex items-center justify-center gap-1.5 cursor-pointer focus-visible:ring-2 focus-visible:ring-blue-600"><Download className="h-4 w-4" />{tx('Tải PNG', 'Download')}</button>
+        {!isEmpty && !renderError && !showScanSimulator && (
+          <button
+            type="button"
+            data-testid="qr-fullscreen"
+            disabled={!dataUrl}
+            onClick={() => setIsFullscreen(true)}
+            className="min-h-11 min-w-11 flex shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer focus-visible:ring-2 focus-visible:ring-blue-600"
+            aria-label={tx('Phóng to mã QR', 'Full-screen inspect')}
+            title={tx('Phóng to mã QR', 'Full-screen inspect')}
+          >
+            <Maximize2 className="h-4 w-4" aria-hidden="true" />
+          </button>
+        )}
         <details className="relative shrink-0 z-20">
           <summary aria-label={tx('Chế độ hiển thị', 'View settings')} className="list-none [&::-webkit-details-marker]:hidden flex min-h-11 min-w-10 items-center justify-center gap-1.5 rounded-lg border border-slate-200 px-2 text-xs font-semibold text-slate-700 cursor-pointer focus-visible:ring-2 focus-visible:ring-blue-600">
             <Sliders className="h-4 w-4" aria-hidden="true" /><span className="hidden sm:inline">{tx('Hiển thị', 'View')}</span>
@@ -643,19 +656,6 @@ export const QRPreview: React.FC<QRPreviewProps> = ({
             {stageMode === 'stand' && (
               <div className="w-full h-4 bg-gradient-to-b from-black/15 to-transparent blur-xs rounded-full mt-2 mx-auto transform scale-90" />
             )}
-
-            {/* Magnify overlay icon */}
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setIsFullscreen(true);
-              }}
-              className="absolute top-3 right-3 p-2 rounded-lg bg-slate-900/70 text-white opacity-100 lg:opacity-0 lg:group-hover:opacity-100 focus-visible:opacity-100 transition-opacity backdrop-blur-xs hover:bg-black cursor-pointer shadow-sm"
-              title="Full-screen inspect"
-            >
-              <Maximize2 className="w-3.5 h-3.5" />
-            </button>
           </div>
         )}
       </div>
